@@ -89,6 +89,7 @@ fn setup_with(
 }
 
 /// Runs the app until `done` holds, at most ten seconds.
+#[track_caller]
 fn wait_for(cx: &mut VisualTestContext, done: impl Fn(&mut VisualTestContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -665,11 +666,17 @@ fn the_cards_carry_their_covers_and_days_and_the_button_turns_them(cx: &mut Test
     assert_eq!(&recent[28..], [80, 420]);
     // The cover is drawn off the main thread, in the default style.
     assert_eq!(cx.update(|_, cx| art::cover_style(cx)), CoverStyle::Topo);
-    let key = cover_key(&slow, CoverStyle::Topo, &book.cover);
-    wait_for(cx, |cx| {
+    // Indexes can finish while the cover is being drawn, supplying a new
+    // request with a different key. Follow the request the card renders now.
+    let cover_drawn = |cx: &mut VisualTestContext, style| {
         cx.update(|window, _| window.refresh());
-        cx.update(|_, cx| cover_is_dark(&key, cx)).is_some()
-    });
+        let key = shelf.read_with(cx, |s, _| {
+            let cover = &s.art.as_ref()?.books.get(&slow)?.cover;
+            Some(cover_key(&slow, style, cover))
+        });
+        key.is_some_and(|key| cx.update(|_, cx| cover_is_dark(&key, cx)).is_some())
+    };
+    wait_for(cx, |cx| cover_drawn(cx, CoverStyle::Topo));
     // The pointer on the card: the heat map shows that book alone.
     let card = cx
         .debug_bounds(Box::leak(format!("shelf-card-{slow}").into_boxed_str()))
@@ -691,11 +698,7 @@ fn the_cards_carry_their_covers_and_days_and_the_button_turns_them(cx: &mut Test
         CoverStyle::Topo.next()
     );
     assert_eq!(shelf.read_with(cx, |s, _| s.dialog()), None);
-    let key = cover_key(&slow, CoverStyle::Topo.next(), &book.cover);
-    wait_for(cx, |cx| {
-        cx.update(|window, _| window.refresh());
-        cx.update(|_, cx| cover_is_dark(&key, cx)).is_some()
-    });
+    wait_for(cx, |cx| cover_drawn(cx, CoverStyle::Topo.next()));
 }
 
 /// The day before `day` (`YYYY-MM-DD`).
