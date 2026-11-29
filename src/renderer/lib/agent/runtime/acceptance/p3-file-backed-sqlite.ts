@@ -244,27 +244,36 @@ export class P3FileBackedSqliteGateway implements DatabasePlatformApi {
       PRAGMA synchronous = FULL;
       PRAGMA busy_timeout = 5000;
     `);
-    this.database.exec(currentBaselineSql());
+    // Initialize the fixture in one transaction, as product migrations do.
+    // FULL sync remains enabled for every subsequent acceptance write.
+    try {
+      this.database.exec(`
+        BEGIN IMMEDIATE;
+        ${currentBaselineSql()}
+        CREATE TABLE acceptance_node_projection (
+          id TEXT PRIMARY KEY NOT NULL,
+          project_id TEXT NOT NULL,
+          title TEXT NOT NULL,
+          summary TEXT NOT NULL,
+          revision INTEGER NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        CREATE TABLE acceptance_sync_outbox (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          project_id TEXT NOT NULL,
+          entity_id TEXT NOT NULL,
+          field TEXT NOT NULL,
+          value TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          UNIQUE(project_id, entity_id, field, value)
+        );
+        COMMIT;
+      `);
+    } catch (error) {
+      this.database.close();
+      throw error;
+    }
     this.database.exec('PRAGMA foreign_keys = ON');
-    this.database.exec(`
-      CREATE TABLE acceptance_node_projection (
-        id TEXT PRIMARY KEY NOT NULL,
-        project_id TEXT NOT NULL,
-        title TEXT NOT NULL,
-        summary TEXT NOT NULL,
-        revision INTEGER NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE acceptance_sync_outbox (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        project_id TEXT NOT NULL,
-        entity_id TEXT NOT NULL,
-        field TEXT NOT NULL,
-        value TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        UNIQUE(project_id, entity_id, field, value)
-      );
-    `);
   }
 
   client(): DbClient {
