@@ -55,6 +55,28 @@ it('fails promptly on missing executables and bounds ordinary asynchronous phase
     await assert.rejects(withDeadline(new Promise(()=>{}), 10, 'synthetic phase'), /synthetic phase timed out/);
   `)).not.toThrow();
 });
+it('waits for a graceful browser exit even if CDP disconnects before acknowledging close', () => {
+  expect(() => run(`
+    const calls = [];
+    const child = Object.assign(new EventEmitter(), {
+      pid: 123, exitCode: null, signalCode: null,
+      kill(signal) { calls.push(signal); this.signalCode = signal; this.emit('exit', null, signal); },
+    });
+    const client = {
+      Browser: { close: async () => {
+        calls.push('request');
+        setTimeout(() => { calls.push('exit'); child.exitCode = 0; child.emit('exit', 0, null); }, 20);
+        throw Error('DevTools disconnected');
+      } },
+      close: async () => calls.push('disconnect'),
+    };
+    await closeHeadlessSession({
+      client,
+      browser: { close: requestClose => stopBrowserProcess(child, 1000, requestClose) },
+    });
+    assert.deepEqual(calls, ['request', 'exit', 'disconnect']);
+  `)).not.toThrow();
+});
 it('closes all resources even if one close operation fails', () => {
   expect(() => run(`
     const calls=[]; await assert.rejects(closeHeadlessSession({ client:{close:async()=>{throw Error('client failed')}}, browser:{close:async()=>calls.push('browser')}, server:{httpServer:{close:callback=>{calls.push('server');callback()},closeAllConnections:()=>calls.push('connections')}} }), /client failed/);
