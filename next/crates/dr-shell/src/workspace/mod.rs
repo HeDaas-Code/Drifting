@@ -1474,29 +1474,26 @@ impl Workspace {
             window.refresh();
             window.draw(cx).clear(cx);
         }
-        let decision = this
-            .update(cx, |ws, cx| {
-                if leaving {
-                    ws.store_layout(cx);
-                    ws.save_left_working_copy(window.window_handle(), cx);
-                    return Some(false);
-                }
-                ws.store_layout(cx);
-                match crate::tray::handle_window_close(cx) {
-                    None => Some(true),
-                    Some(dr_platform::tray::WindowCloseDecision::HideToTray) => {
-                        dr_view_stats::flush(cx);
-                        Settings::flush(cx);
-                        crate::tray::hide_window(window);
-                        Some(false)
-                    }
-                    Some(dr_platform::tray::WindowCloseDecision::QuitProcess) => None,
-                }
-            })
-            .unwrap_or(Some(true));
-        match decision {
-            Some(should_close) => should_close,
-            None => {
+        this.update(cx, |ws, cx| {
+            ws.store_layout(cx);
+            if leaving {
+                ws.save_left_working_copy(window.window_handle(), cx);
+            }
+        })
+        .ok();
+        !leaving && Self::finish_window_close(window, cx)
+    }
+
+    fn finish_window_close(window: &mut Window, cx: &mut App) -> bool {
+        match crate::tray::handle_window_close(cx) {
+            None => true,
+            Some(dr_platform::tray::WindowCloseDecision::HideToTray) => {
+                dr_view_stats::flush(cx);
+                Settings::flush(cx);
+                crate::tray::hide_window(window);
+                false
+            }
+            Some(dr_platform::tray::WindowCloseDecision::QuitProcess) => {
                 crate::quit::request(cx);
                 false
             }

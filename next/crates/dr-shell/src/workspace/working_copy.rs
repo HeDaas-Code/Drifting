@@ -150,9 +150,11 @@ impl Workspace {
             };
             match saved {
                 Ok(()) => {
-                    if let Err(error) =
-                        cx.update_window(close_after, |_, window, _| window.remove_window())
-                    {
+                    if let Err(error) = cx.update_window(close_after, |_, window, cx| {
+                        if Self::finish_window_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }) {
                         log::warn!("closing saved template working copy: {error}");
                     }
                 }
