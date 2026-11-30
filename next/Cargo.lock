@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "dr-account"
-version = "0.2.0-dev"
+version = "0.2.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1969,7 +1969,7 @@ dependencies = [
 
 [[package]]
 name = "dr-platform"
-version = "0.2.0-dev"
+version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2077,7 +2077,7 @@ dependencies = [
 
 [[package]]
 name = "dr-sync"
-version = "0.2.0-dev"
+version = "0.2.0-alpha.1"
 dependencies = [
  "base64 0.22.1",
  "dr-account",
@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "drifting"
-version = "0.2.0-dev"
+version = "0.2.0-alpha.1"
 dependencies = [
  "anyhow",
  "dr-account",
