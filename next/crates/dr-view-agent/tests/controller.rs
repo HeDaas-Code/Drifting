@@ -742,14 +742,7 @@ fn stop_revokes_continuation_before_a_held_slice_returns() {
         !controller.task_view(&session).unwrap().unwrap().authorized,
         "Stop revokes continuation synchronously, before the held driver returns"
     );
-    // Stop can cancel and drop the waiting driver before this thread releases
-    // it. Either ordering is valid; the receipt and settled run below decide
-    // whether stopping succeeded, not the lifetime of this test channel.
-    let _ = send.send(());
-    match block_on(stop) {
-        Ok(()) | Err(Error::Closed) => {}
-        Err(error) => panic!("unexpected stop outcome: {error}"),
-    }
+    block_on(stop).unwrap();
     wait(|| controller.active_count() == 0);
     assert_eq!(driver.requests().len(), 1);
     let task = controller.task_view(&session).unwrap().unwrap();

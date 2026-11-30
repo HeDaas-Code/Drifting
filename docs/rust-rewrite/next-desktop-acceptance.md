@@ -42,3 +42,9 @@ Next 接入上游的自定义模块、Agent 图片与回看、自动补链接和
 该分支继续使用现有 Linux、macOS 和两种 Windows 架构的 GitHub Actions 门禁，
 正式更新通道与现有 Next Alpha 通道保持独立。同步合并树的证据以该分支的
 GitHub Actions 运行和产物为准，早期的通过记录是旧提交的结果。
+
+[首轮同步分支 CI](https://github.com/HeDaas-Code/Drifting/actions/runs/46330374831)
+的 0.1 门禁通过。Next 四平台在停止回归测试中遇到同一个未定义变量，Linux 另有系统图片解码的
+Clippy 错误。修复后保留流等待端以检验实际取消，并按平台编译图片尺寸检查。
+[主线 Alpha 预留运行](https://github.com/HeDaas-Code/Drifting/actions/runs/46326641115)
+另发现离线 CLI 还使用开发版本号。CLI 现在从 Cargo 包版本读取版本号，发布脚本会和应用一起更新它。

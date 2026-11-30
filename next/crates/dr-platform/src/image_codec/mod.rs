@@ -166,6 +166,7 @@ impl std::fmt::Debug for Decoded {
 }
 
 /// Whether a picture of `width × height` is within the limits.
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) fn check_size(width: u32, height: u32) -> Result<(), CodecError> {
     if width == 0 || height == 0 {
         return Err(CodecError::Invalid("the image has no pixels".into()));
