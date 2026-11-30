@@ -342,7 +342,7 @@
       "command": "cargo test --manifest-path crates/drifting-core/Cargo.toml --locked --lib"
     },
     "native": {
-      "passed": 210,
+      "passed": 211,
       "failed": 0,
       "ignored": 2,
       "command": "cargo test --manifest-path src-tauri/Cargo.toml --lib --no-default-features"
