@@ -21,12 +21,19 @@ export async function withDeadline(promise, milliseconds, label) {
   } finally { clearTimeout(timer); }
 }
 const exited = child => child.exitCode !== null || child.signalCode !== null || !child.pid;
-export async function stopBrowserProcess(child, graceMs = 1500) {
+export async function stopBrowserProcess(child, graceMs = 1500, requestClose) {
   if (!child || exited(child)) return;
   // Register before kill; a signal exit has a null exitCode but a signalCode.
   let onExit;
   const exit = new Promise(resolve => { onExit = resolve; child.once('exit', onExit); });
   try {
+    if (requestClose) {
+      // Chromium can disconnect CDP before acknowledging Browser.close.
+      // Wait for the process exit so it can finish closing its profile.
+      void Promise.resolve().then(requestClose).catch(() => {});
+      await withDeadline(exit, graceMs, 'Browser graceful exit').catch(() => {});
+      if (exited(child)) return;
+    }
     child.kill('SIGTERM');
     try { await withDeadline(exit, graceMs, 'Browser SIGTERM'); } catch {
       if (!exited(child)) {
@@ -47,7 +54,7 @@ export async function launchHeadlessBrowser({ executable = resolveHeadlessBrowse
   child.on('error', error => { spawnError = error; });
   const diagnostics = () => ({ executable: path.basename(executable), exitCode: child.exitCode, signalCode: child.signalCode,
     stderr: stderr.replaceAll(profile, '<isolated-profile>').replaceAll(path.dirname(profile), '<temporary-directory>') });
-  const close = () => stopBrowserProcess(child);
+  const close = (requestClose) => stopBrowserProcess(child, 2500, requestClose);
   try {
     const portFile = path.join(profile, 'DevToolsActivePort'); const start = Date.now();
     while (Date.now() - start < launchTimeoutMs) {
@@ -66,9 +73,12 @@ export async function launchHeadlessBrowser({ executable = resolveHeadlessBrowse
 }
 export async function closeHeadlessSession({ client, browser, server }) {
   const failures = [];
-  const close = async (job, label) => { try { await withDeadline(job(), 5000, label); } catch (error) { failures.push(String(error)); } };
+  const close = async (job, label, timeoutMs = 5000) => { try { await withDeadline(job(), timeoutMs, label); } catch (error) { failures.push(String(error)); } };
+  if (browser) {
+    const requestClose = client?.Browser?.close ? () => client.Browser.close() : undefined;
+    await close(() => browser.close(requestClose), 'Browser close', 9000);
+  }
   if (client) await close(() => client.close(), 'CDP close');
-  if (browser) await close(() => browser.close(), 'Browser close');
   if (server) await close(() => new Promise((resolve, reject) => {
     server.httpServer.close(error => error ? reject(error) : resolve());
     server.httpServer.closeAllConnections?.();
