@@ -984,7 +984,11 @@ impl Timeline {
             }));
         // A label on every tick (one `格`); pinched in so far that labels
         // would run into each other, on every other one and so on.
-        let min_label_gap = if self.calendar().is_some() { 145. } else { 44. };
+        let min_label_gap = if self.calendar().is_some() {
+            145.
+        } else {
+            MIN_LABEL_GAP
+        };
         let tick_interval = model::TICK
             * f64::from(
                 (min_label_gap / (unit * model::TICK as f32))
@@ -1760,6 +1764,7 @@ impl Timeline {
 
 /// Air between the end of a pin's label and the next pin.
 const PIN_LABEL_GAP: f32 = 2.0;
+const MIN_LABEL_GAP: f32 = 24.0;
 /// A pin's label is never cut narrower than its own padding, so there is
 /// always something to press where the pin stands.
 const PIN_LABEL_MIN: f32 = 16.0;

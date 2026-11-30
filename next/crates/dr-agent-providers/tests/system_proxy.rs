@@ -27,6 +27,7 @@ use serde_json::json;
 fn chat(base_url: &str) -> DriverRequest {
     let mut config = RunConfig::new(Provider::Local, "example-chat-large");
     config.route.local = Some(LocalRoute {
+        protocol: None,
         server: "synthetic-server".into(),
         base_url: base_url.into(),
     });

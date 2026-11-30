@@ -584,6 +584,7 @@ fn a_local_model_that_sees_gets_the_bytes_and_one_that_does_not_is_told(cx: &mut
     let mut sees = LocalServerModel::new("sees", Some(32_768));
     sees.image_input = Some(true);
     let server = LocalServer {
+        protocol: None,
         id: "cm4a-local".into(),
         base_url: "http://localhost:11434".into(),
         label: "Ollama".into(),

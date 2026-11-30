@@ -106,6 +106,9 @@ pub async fn discover(
                 return None;
             }
             Some(LocalModel {
+                image_input: model["input_modalities"]
+                    .as_array()
+                    .map(|items| items.iter().any(|item| item.as_str() == Some("image"))),
                 id: id.to_owned(),
                 context_window: model["max_input_tokens"].as_u64().filter(|n| *n > 0),
             })

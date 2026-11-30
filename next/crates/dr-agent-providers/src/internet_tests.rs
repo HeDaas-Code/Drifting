@@ -184,6 +184,7 @@ fn chat(text: &str) -> String {
 fn request(server: &str, base_url: &str) -> DriverRequest {
     let mut config = RunConfig::new(Provider::Local, "example-chat-large");
     config.route.local = Some(LocalRoute {
+        protocol: None,
         server: server.into(),
         base_url: base_url.into(),
     });
