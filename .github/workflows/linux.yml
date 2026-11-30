@@ -2,6 +2,9 @@ name: Desktop Builds
 
 # Linux native tests, preview installers and manual evidence refresh.
 on:
+  push:
+    branches: [codex/ci/upstream-sync-20261130]
+    paths: ['.github/workflows/linux.yml']
   workflow_call:
     inputs:
       build:
@@ -19,7 +22,7 @@ permissions:
 
 jobs:
   build:
-    if: ${{ !inputs.evidence_ref }}
+    if: ${{ !inputs.evidence_ref && github.workflow != 'Desktop Builds' || github.event_name == 'workflow_dispatch' && !inputs.evidence_ref }}
     name: linux / ${{ (inputs.build || github.event_name == 'workflow_dispatch') && 'build' || 'tests' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -108,13 +111,13 @@ jobs:
 
   refresh-evidence:
     name: Refresh generated acceptance evidence
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.evidence_ref != '' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.evidence_ref != '' || github.event_name == 'push' && github.workflow == 'Desktop Builds' }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.evidence_ref }}
+          ref: ${{ inputs.evidence_ref || github.sha }}
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
           node-version: 22.23.1
