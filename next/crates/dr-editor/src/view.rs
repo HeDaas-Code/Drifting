@@ -79,6 +79,7 @@ pub struct ChapterEditor {
     extension: Rc<DriftingExtension>,
     editor: Entity<ProseEditor>,
     dictation: Entity<dr_ui::dictation::Dictation>,
+    dictation_open: bool,
     todos: Vec<TodoMarker>,
     /// The checklist items last seen: a change (a tick, a new or edited
     /// item) asks for the projection as a marker change does.
@@ -231,6 +232,7 @@ impl ChapterEditor {
             extension,
             editor,
             dictation: dictation.clone(),
+            dictation_open: false,
             todos: Vec::new(),
             tasks: Vec::new(),
             pages: Default::default(),
@@ -253,6 +255,8 @@ impl ChapterEditor {
                     .focused_prose(window, cx)
                     .unwrap_or_else(|| this.editor.clone());
                 editor.update(cx, |editor, cx| editor.paste_text(&event.0, window, cx));
+                this.dictation_open = false;
+                cx.notify();
             },
         )
         .detach();
@@ -625,6 +629,7 @@ impl ChapterEditor {
         self._editor_events = events;
         self.embeds = embeds;
         self.dictation.update(cx, |view, cx| view.reset(cx));
+        self.dictation_open = false;
         self.doc_id = doc_id.to_owned();
         let page = self.page_scroll.clone();
         let playback = self.commit_playback.clone();
@@ -1017,23 +1022,64 @@ impl Render for ChapterEditor {
             crate::assist::wrap(&self.assist, ProseEditor::element(&self.editor, cx))
                 .into_any_element()
         };
-        use gpui::{ParentElement as _, Styled as _, prelude::FluentBuilder as _};
-        let inner = gpui::div()
-            .w_full()
-            .when(!flat, |column| column.h_full().flex().flex_col())
-            .child(self.dictation.clone())
+        use dr_ui::components::Button;
+        use gpui::{
+            InteractiveElement as _, ParentElement as _, Styled as _, deferred,
+            prelude::FluentBuilder as _, px,
+        };
+        // Keep the paper's layout and the relation overlay's coordinate
+        // origin independent of the local dictation controls.
+        let palette = dr_ui::Theme::of(window, cx).palette;
+        let dictation = gpui::div()
+            .absolute()
+            .top_0()
+            .right_0()
+            .flex()
+            .flex_col()
+            .items_end()
             .child(
-                gpui::div()
-                    .w_full()
-                    .when(!flat, |body| body.flex_1().min_h_0())
-                    .child(inner),
+                Button::new(
+                    "editor-dictation",
+                    if self.dictation_open {
+                        "Close dictation / 关闭听写"
+                    } else {
+                        "Dictation / 听写"
+                    },
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dictation_open = !this.dictation_open;
+                    if !this.dictation_open {
+                        this.dictation.update(cx, |view, cx| view.reset(cx));
+                    }
+                    cx.notify();
+                })),
             )
+            .when(self.dictation_open, |overlay| {
+                overlay.child(
+                    gpui::div()
+                        .w(px(290.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(palette.page.solid())
+                        .border_1()
+                        .border_color(palette.hairline())
+                        .occlude()
+                        .child(self.dictation.clone()),
+                )
+            });
+        let inner = gpui::div()
+            .relative()
+            .w_full()
+            .when(!flat, |paper| paper.h_full())
+            .child(inner)
+            .child(deferred(dictation).with_priority(2))
             .into_any_element();
         if self.embeds.is_none() {
             return inner;
         }
         // A material note or v3 body with embeds: tables on the clipboard, file drops/paste, and the highlight key.
-        use gpui::{DragMoveEvent, ExternalPaths, InteractiveElement as _};
+        use gpui::{DragMoveEvent, ExternalPaths};
         use gpui_prose::input::actions::{Copy, Cut, Paste};
         let dropline = self
             .drop_gap

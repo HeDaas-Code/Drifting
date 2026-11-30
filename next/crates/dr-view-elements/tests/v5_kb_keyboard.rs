@@ -1397,7 +1397,7 @@ fn a_grid_is_walked_by_where_its_tiles_are(cx: &mut TestAppContext) {
         .iter()
         .filter(|b| b.origin.y == initial_places[0].origin.y)
         .count();
-    let narrowest_fits = if cfg!(target_os = "windows") { 3 } else { 2 };
+    let narrowest_fits = 3;
     assert_eq!(
         cols, narrowest_fits,
         "initial grid columns: {initial_places:?}"

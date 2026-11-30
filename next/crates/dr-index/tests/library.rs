@@ -14,9 +14,14 @@ use dr_model::{DocId, Origin};
 use dr_store::index::RefKind;
 use dr_store::{DocHandle, Library, LibraryOptions, OpenDoc};
 
+fn options() -> LibraryOptions {
+    let mut options = LibraryOptions::new("0.2.0-test");
+    options.configure_doc = Some(Arc::new(dr_doc::schema::configure));
+    options
+}
+
 fn open(root: &std::path::Path, deriver: bool) -> (Library, Option<Arc<TextDeriver>>) {
-    let mut o = LibraryOptions::new("0.2.0-test");
-    o.configure_doc = Some(Arc::new(dr_doc::schema::configure));
+    let mut o = options();
     let d = deriver.then(|| attach(&mut o));
     (Library::open(root, o).unwrap(), d)
 }
@@ -255,8 +260,12 @@ fn templates_are_indexed_as_empty() {
 #[test]
 fn patches_written_by_the_holder_keep_the_rows_right() {
     let dir = tempfile::tempdir().unwrap();
-    let (lib, deriver) = open(dir.path(), true);
-    let deriver = deriver.unwrap();
+    let mut options = options();
+    // This fixture drives derivation after each write. Keep the holder's
+    // background derivation from racing those explicit requests.
+    options.derive_idle = std::time::Duration::from_secs(300);
+    let deriver = attach(&mut options);
+    let lib = Library::open(dir.path(), options).unwrap();
     let id = DocId::parse("node:c2").unwrap();
     let doc_id = id.to_string();
     let h = open_doc(&lib, &id);

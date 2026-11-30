@@ -542,18 +542,18 @@ mod tests {
     }
     #[test]
     fn a_request_lost_in_transit_retires_its_client_only() {
-        let (origin, accepted) = serve_counting_connections();
         let cache = ClientCache::new();
-        let first = get(&cache, &origin);
+        let now = Instant::now();
+        let wall = SystemTime::now();
+        let generation = || cache.client(true, now, wall).unwrap().1;
+        let first = generation();
         cache.retire(first);
-        let second = get(&cache, &origin);
+        let second = generation();
         assert_ne!(second, first);
-        assert_eq!(accepted.load(Ordering::SeqCst), 2);
-        // A late failure of a request that used the retired client leaves the
-        // client that replaced it in place.
+        // A late failure from the retired client leaves the replacement in
+        // place. The connection reuse test covers its transport separately.
         cache.retire(first);
-        assert_eq!(get(&cache, &origin), second);
-        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        assert_eq!(generation(), second);
     }
     #[test]
     fn a_client_is_replaced_once_it_is_a_minute_old() {
