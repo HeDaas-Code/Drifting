@@ -300,7 +300,7 @@ impl ConnectionService {
         .await
         {
             Ok(list) => Ok(Probe::Listed(list)),
-            Err(DiscoverError::NoList) => Ok(Probe::NoList),
+            Err(DiscoverError::NoList) => Ok(Probe::ask_name()),
             Err(DiscoverError::Unauthorized) => Err(LocalFailure::InvalidKey),
             Err(_) => Err(LocalFailure::Unreachable),
         }
@@ -422,7 +422,7 @@ impl ConnectionService {
                 .ok()?
             {
                 Probe::Listed(list) => Some(list),
-                Probe::NoList => None,
+                Probe::AskName { .. } => None,
             };
         }
         let address = LocalAddress::parse(&server.base_url).ok()?;

@@ -333,14 +333,10 @@ impl LocalConnectionView {
                     probe_key
                 };
                 let probe = service.probe_gateway(&route, &probe_key).await?;
-                return Ok((
-                    LocalAddress {
-                        base_url: base_url.clone(),
-                        display: base_url,
-                        reach: dr_agent_providers::local::Reach::ThisComputer,
-                    },
-                    probe,
-                ));
+                let mut address =
+                    LocalAddress::parse(&base_url).map_err(|_| LocalFailure::Unreachable)?;
+                address.base_url = base_url;
+                return Ok((address, probe));
             }
             service
                 .probe_local(&raw, &probe_key, existing.as_deref())
@@ -354,11 +350,7 @@ impl LocalConnectionView {
                 }
                 match result {
                     Ok((address, Probe::Listed(discovery))) => {
-                        let models = discovery
-                            .models
-                            .iter()
-                            .map(|model| LocalServerModel::new(&model.id, model.context_window))
-                            .collect();
+                        let models = local::merge_models(&[], &discovery.models);
                         view.finish(address, discovery.software, models, false, key, window, cx);
                     }
                     Ok((address, Probe::AskName { software, known })) => {
@@ -396,16 +388,13 @@ impl LocalConnectionView {
         let Some(pending) = self.form.as_mut().and_then(|form| form.pending.take()) else {
             return;
         };
-        // A name the service's list has takes the context it gave there.
-        let context = pending
-            .known
-            .iter()
-            .find(|model| model.id == name)
-            .and_then(|model| model.context_window);
+        let known = pending.known.iter().find(|model| model.id == name);
+        let mut model = LocalServerModel::new(name, known.and_then(|model| model.context_window));
+        model.image_input = known.and_then(|model| model.image_input);
         self.finish(
             pending.address,
             pending.software,
-            vec![LocalServerModel::new(name, context)],
+            vec![model],
             true,
             pending.key,
             window,
