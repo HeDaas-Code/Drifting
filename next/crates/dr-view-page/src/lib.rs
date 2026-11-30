@@ -25,12 +25,14 @@
 //! and idea pages get the head and end (an idea's folio says 「构想」);
 //! other pages get nothing.
 
+pub mod custom;
 pub mod end;
 pub mod entry_head;
 pub mod head;
 mod history;
 mod links;
 pub mod media;
+mod relations;
 pub mod settlement;
 pub mod v3;
 pub mod whole;
@@ -52,10 +54,23 @@ pub use head::PageHead;
 /// editor it opens gets one.
 pub fn init(cx: &mut App) {
     links::init(cx);
+    // The shell owns the rail; the editor owns its painted relation layer.
+    // This host connects their app-global seams without a view-to-editor
+    // dependency in dr-view-relations.
+    let relay = |cx: &mut App| {
+        dr_editor::assist::relate::RelationFocus::point(
+            dr_shell::relations::rail_hover(cx).map(|row| row.row),
+            cx,
+        );
+    };
+    relay(cx);
+    cx.observe_global::<dr_shell::relations::RailHover>(relay)
+        .detach();
     settlement::init(cx);
     history::init(cx);
     entry_head::register(cx);
     v3::register(cx);
+    relations::register(cx);
     dr_shell::v3::history::register(cx);
     dr_shell::v3::register_entry_comment_card(cx);
 }
@@ -96,8 +111,11 @@ impl Chrome {
         }
     }
 
-    /// The chrome of a body on an entry page: the page's head is the title,
-    /// so this head draws none (its folio line, synopsis and rule stay).
+    /// The chrome of a body on an entry page: the page's own head has the
+    /// title and its fields the synopsis, so the body draws no head of its
+    /// own (UP, kernel-v5 §15 item 50: it drew a folio line, the synopsis
+    /// again and two rules). Its head views are still made and kept up to
+    /// date ([`page_views`]); only the end is drawn.
     pub fn on_entry_page(mut self) -> Self {
         self.titled = false;
         self
@@ -141,6 +159,9 @@ impl PageChrome for Chrome {
             return None;
         }
         let (head, _) = self.views(page, window, cx);
+        if !self.titled {
+            return None;
+        }
         Some(div().w_full().child(head).into_any_element())
     }
 
@@ -153,7 +174,7 @@ impl PageChrome for Chrome {
     }
 
     fn head_estimate(&self, page: &PageInfo) -> f32 {
-        if !page.chrome {
+        if !page.chrome || !self.titled {
             return 0.0;
         }
         let synopsis = if page.has_synopsis {
@@ -229,11 +250,12 @@ pub(crate) fn focus_body(host: &PageHost, doc: &str, window: &mut Window, cx: &m
     }
 }
 
-/// Select the title the first time a newly created chapter or idea is drawn.
-/// Pair this with the shell's `Open::KEEP.at_title()` so its editor does not
-/// take the keyboard before the page head does (M02's create row).
-pub fn focus_new_title(doc: String, cx: &mut App) {
-    NewTitles::add(doc, cx);
+/// Select the title the first time a newly created page is drawn.
+/// Pair with `Open::KEEP.at_title()` so the shell leaves focus to the title.
+/// Use the entry's `Target::key()` (`entry:<id>`) for a v3 page, including
+/// entries without prose. Document chrome can still request it by doc key.
+pub fn focus_new_title(key: String, cx: &mut App) {
+    cx.default_global::<NewTitles>().0.push(key);
 }
 
 #[derive(Default)]
@@ -242,29 +264,28 @@ pub(crate) struct NewTitles(Vec<String>);
 impl Global for NewTitles {}
 
 impl NewTitles {
-    pub fn add(doc: String, cx: &mut App) {
-        cx.default_global::<NewTitles>().0.push(doc);
-    }
-
-    pub fn pending(doc: &str, cx: &App) -> bool {
+    pub fn pending_entry(entry: &str, cx: &App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|list| list.0.iter().any(|d| d == doc))
+            .is_some_and(|list| list.0.iter().any(|key| Self::matches_entry(key, entry)))
     }
 
-    /// Whether a body of `entry` was just made (and forgets it): the entry
-    /// page's head takes the caret for it.
+    /// Take an entry's title request, including older requests by body key.
     pub fn take_entry(entry: &str, cx: &mut App) -> bool {
-        let prefix = format!("body:{entry}/");
-        let Some(list) = cx.try_global::<NewTitles>() else {
-            return false;
-        };
-        if !list.0.iter().any(|d| d.starts_with(&prefix)) {
+        if !Self::pending_entry(entry, cx) {
             return false;
         }
         cx.global_mut::<NewTitles>()
             .0
-            .retain(|d| !d.starts_with(&prefix));
+            .retain(|key| !Self::matches_entry(key, entry));
         true
+    }
+
+    fn matches_entry(key: &str, entry: &str) -> bool {
+        key.strip_prefix("entry:") == Some(entry)
+            || key
+                .strip_prefix("body:")
+                .and_then(|body| body.split_once('/'))
+                .is_some_and(|(id, _)| id == entry)
     }
 
     /// Whether `doc` was just made (and forgets it).

@@ -277,9 +277,16 @@ export function reportCrash(input: CrashReportInput): void {
   recent.set(repeatKey, now);
   sentThisSession += 1;
   const runtime = getPlatformRuntime();
+  const buildId = runtimeViteEnv.VITE_DRIFTING_BUILD_ID;
+  const osVersion = runtime.appInfo?.osVersion;
+  const environment: CrashReportPayload['context'] = {};
+  // A panic belongs to the earlier process, which might have been a different build.
+  if (input.kind !== 'native-panic' && buildId && /^[a-f0-9]{7,64}$/.test(buildId)) environment.buildId = buildId;
+  if (osVersion && osVersion.length <= 32 && /^[0-9]+(?:\.[0-9]+){0,3}$/.test(osVersion)) environment.osVersion = osVersion;
   const context = Object.fromEntries(
     Object.entries(input.context ?? {})
-      .slice(0, 20)
+      .filter(([key]) => key !== 'buildId' && key !== 'osVersion')
+      .slice(0, 20 - Object.keys(environment).length)
       .map(([key, value]) => [
         reportToken(key),
         typeof value === 'string' ? sanitizeReportText(value, 200) : value,
@@ -298,7 +305,7 @@ export function reportCrash(input: CrashReportInput): void {
     platform: reportToken(runtime.appInfo?.platform ?? runtime.nativePlatform ?? 'unknown', 32),
     installationId: diagnosticsInstallationId(),
     occurredAt: new Date(now).toISOString(),
-    context,
+    context: { ...context, ...environment },
   };
   writeQueue([...readQueue(), report]);
   if (input.kind === 'render-failure' || input.kind === 'native-panic') {
@@ -326,7 +333,7 @@ function innerErrors(error: Error): readonly unknown[] {
 
 function causeSummary(error: unknown, depth: number): string {
   if (error instanceof Error) {
-    const own = sanitizeReportText(`${error.name}: ${error.message}`, 120);
+    const own = sanitizeReportText(`${error.name}: ${ownMessage(error)}`, 120);
     const inner = depth < MAX_CAUSE_DEPTH ? causesOf(error, depth + 1) : '';
     return inner ? `${own} ${inner}` : own;
   }
@@ -348,12 +355,25 @@ function causesOf(error: Error, depth: number): string {
   return `[${shown.join(' | ')}]`;
 }
 
+/**
+ * Drizzle wraps a failed statement as `Failed query: <sql>\nparams: <values>`,
+ * which fills the message before the database's own reason (its cause) and
+ * whose values are the author's data. Keep only the statement and its table.
+ */
+function ownMessage(error: Error): string {
+  const { query } = error as { query?: unknown };
+  if (typeof query !== 'string' || !error.message.startsWith('Failed query: ')) return error.message;
+  const statement = query.trim().split(/\s(?:\(|values\b|set\b|where\b)/i)[0] ?? '';
+  return `Failed query: ${statement.slice(0, 80)}`;
+}
+
 function describe(error: unknown): { name: string; message: string; stack?: string } {
   if (error instanceof Error) {
     const causes = causesOf(error, 1);
+    const message = ownMessage(error);
     return {
       name: error.name,
-      message: causes ? `${error.message} ${causes}` : error.message,
+      message: causes ? `${message} ${causes}` : message,
       stack: error.stack,
     };
   }

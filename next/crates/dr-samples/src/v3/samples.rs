@@ -234,10 +234,42 @@ pub fn convert(source: &crate::SeededBook, choices: &MappingChoices) -> Result<S
     let id = source.book_id().clone();
     let mut book = BookDocV3::create(id.clone(), import_peer(&format!("sample-v3:{id}")))?;
     let (r, _) = book.edit_at(Origin::Import, Some(crate::build::T0 + 10_001), |t| {
-        sync_catalog(t, &catalog.view(), choices, &lines)
+        sync_catalog(t, &catalog.view(), choices, &lines)?;
+        // A sample book is a book of the writing template, not a 0.1 one:
+        // its entries keep the switches a new book's would give them
+        // (`kernel-v5.md` §16), the elements in their categories linked and
+        // the chapters and ideas not (the adapter turns those on for a book
+        // imported from 0.1).
+        let graph = t.view().graph();
+        for e in graph.entries.values().filter(|e| e.auto_link) {
+            if !dr_model::v3::new_entry_auto_link(
+                e.parent.as_ref(),
+                e.template.as_ref(),
+                &graph.entries,
+                &graph.templates,
+            ) {
+                t.entries().entry(&e.id)?.auto_link(false)?;
+            }
+        }
+        if id.as_str() == crate::illustrations::pride_and_prejudice_book_id() {
+            let folder_id = crate::illustrations::illustrations_folder_id();
+            let folder_pos = crate::illustrations::illustrations_folder_pos();
+            t.asset_folder(&folder_id)?
+                .name("Illustrations")?
+                .pos(Some(&folder_pos))?;
+            for asset in crate::illustrations::pride_and_prejudice_assets() {
+                t.put_asset(&asset)?;
+                t.asset(&asset.id)?
+                    .name(&asset.name)?
+                    .folder(asset.folder.as_ref())?
+                    .pos(asset.pos.as_ref())?;
+            }
+        }
+        Ok(())
     });
     r?;
     validate(&book.view()).map_err(super::catalog::invalid)?;
+    super::catalog::validate_names(&book.view()).map_err(super::catalog::invalid)?;
     let (stats, checkpoints, layout) = super::catalog::side_documents(
         &id,
         &source.book.view(),
@@ -329,5 +361,81 @@ pub fn write_book(
         book_genesis(sample.book_id()),
         sample.book.export_updates_since(&all)?,
     )?;
+    crate::illustrations::write_pride_and_prejudice_assets(lib, sample.book_id().as_str())?;
     Ok(count)
+}
+
+/// Returns `true` when every stored document for `sample.book_id()` in `lib`
+/// belongs to `sample` and matches its unmodified deterministic CRDT state.
+/// Any extra document, trashed document, or post-import edit returns `false`.
+pub fn is_unmodified_subset(
+    lib: &dr_store::Library,
+    sample: &SampleBookV3,
+) -> std::result::Result<bool, String> {
+    let stored = lib
+        .docs(Some(sample.book_id().as_str()), None)
+        .map_err(|e| e.to_string())?;
+    if stored.is_empty() {
+        return Ok(true);
+    }
+    let all = dr_doc::loro_types::VersionVector::default();
+    for info in stored {
+        let expected_pair = if let Some(doc) = sample
+            .prose
+            .iter()
+            .find(|p| p.doc_id().to_string() == info.doc_id)
+        {
+            Some((
+                dr_doc::prose::genesis(doc.doc_id()),
+                doc.export_updates_since(&all).map_err(|e| e.to_string())?,
+            ))
+        } else if sample.stats.doc_id().to_string() == info.doc_id {
+            Some((
+                dr_doc::side::stats_genesis(sample.book_id()),
+                sample
+                    .stats
+                    .export_updates_since(&all)
+                    .map_err(|e| e.to_string())?,
+            ))
+        } else if sample.checkpoints.doc_id().to_string() == info.doc_id {
+            Some((
+                dr_doc::side::checkpoints_genesis(sample.book_id()),
+                sample
+                    .checkpoints
+                    .export_updates_since(&all)
+                    .map_err(|e| e.to_string())?,
+            ))
+        } else if sample.layout.doc_id().to_string() == info.doc_id {
+            Some((
+                dr_doc::side::layout_genesis(sample.book_id()),
+                sample
+                    .layout
+                    .export_updates_since(&all)
+                    .map_err(|e| e.to_string())?,
+            ))
+        } else if sample.book.doc_id().to_string() == info.doc_id {
+            Some((
+                book_genesis(sample.book_id()),
+                sample
+                    .book
+                    .export_updates_since(&all)
+                    .map_err(|e| e.to_string())?,
+            ))
+        } else {
+            None
+        };
+        let Some((genesis, updates)) = expected_pair else {
+            return Ok(false);
+        };
+        let expected = loro::LoroDoc::new();
+        expected.import(&genesis).map_err(|e| e.to_string())?;
+        expected.import(&updates).map_err(|e| e.to_string())?;
+        let actual = lib.load_copy(&info.doc_id).map_err(|e| e.to_string())?;
+        if actual.oplog_frontiers() != expected.oplog_frontiers()
+            || actual.state_vv() != expected.state_vv()
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }

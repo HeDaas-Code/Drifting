@@ -7,8 +7,10 @@ mod data;
 pub mod external;
 pub mod home_cards;
 pub mod hub;
+pub mod images;
 pub mod local;
 pub mod local_view;
+pub mod markdown;
 pub mod mcp;
 pub mod mcp_settings;
 pub mod onboarding;
@@ -113,7 +115,7 @@ pub fn init_with_service(
             })
             .unwrap_or_else(|| async { Ok(()) }.boxed_local())
     });
-    settings::init(connections, cx);
+    settings::init_with_hub(connections, Some(hub.clone()), cx);
     hub::install(&hub, cx);
     mcp::attach_agent(&hub, cx);
     dr_shell::keymap::add_bindings(cx, || {
@@ -140,6 +142,19 @@ pub fn init_with_service(
         dr_shell::pages::LeftPanel {
             head: head.into(),
             body: body.into(),
+        }
+    });
+    // CW: images a page hands to the Agent (the module workbench's paper)
+    // wait in that window's panel's composer.
+    dr_shell::pages::set_agent_images(cx, |body, images, cx| {
+        if let Ok(panel) = body.clone().downcast::<AgentPanel>() {
+            panel.update(cx, |panel, cx| panel.take_images(images, cx));
+        }
+    });
+    // Agent Fill mode ("Agent Rewind"): notify panel when the right pane fills.
+    dr_shell::pages::set_companion_fill_width(cx, |body, width, cx| {
+        if let Ok(panel) = body.clone().downcast::<AgentPanel>() {
+            panel.update(cx, |panel, cx| panel.set_fill_width(width, cx));
         }
     });
 }

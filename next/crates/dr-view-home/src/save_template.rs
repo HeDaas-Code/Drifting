@@ -62,7 +62,6 @@ use crate::SaveProjectTemplateHost;
 
 pub const DIALOG_WIDTH: f32 = 860.0;
 const LEFT_COL_WIDTH: f32 = 400.0;
-const TREE_HEIGHT: f32 = 600.0;
 const OVERWRITE_MENU_WIDTH: f32 = 220.0;
 const OVERWRITE_MENU_GAP: f32 = 6.0;
 
@@ -414,7 +413,7 @@ impl SaveTemplateDialog {
             return;
         }
         let Some(lib) = self.host.library.upgrade() else {
-            self.error = Some(keys::k4_pages::SAVE_FAILED);
+            self.error = Some(keys::project_templates::READ_PROJECT_FAILED);
             return;
         };
         let lease = self.jobs.enter(lib);
@@ -430,7 +429,7 @@ impl SaveTemplateDialog {
                     Ok(snap) => d.apply_snapshot(snap, cx),
                     Err(err) => {
                         log::warn!("save project template: failed to load book snapshot: {err}");
-                        d.error = Some(keys::k4_pages::SAVE_FAILED);
+                        d.error = Some(keys::project_templates::READ_PROJECT_FAILED);
                     }
                 }
                 cx.notify();
@@ -543,6 +542,16 @@ impl SaveTemplateDialog {
 
     pub fn is_loaded(&self) -> bool {
         self.snapshot.is_some()
+    }
+
+    fn set_busy(&mut self, busy: bool, cx: &mut Context<Self>) {
+        self.busy = busy;
+        for field in [&self.name, &self.agent_name, &self.agent_description] {
+            field.update(cx, |f, cx| f.set_disabled(busy, cx));
+        }
+        for area in [&self.description, &self.agent_instructions] {
+            area.update(cx, |a, cx| a.set_disabled(busy, cx));
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -713,7 +722,7 @@ impl SaveTemplateDialog {
             return;
         };
         let Some(lib) = self.host.library.upgrade() else {
-            self.error = Some(keys::k4_pages::SAVE_FAILED);
+            self.error = Some(keys::project_templates::SAVE_FAILED);
             cx.notify();
             return;
         };
@@ -771,7 +780,7 @@ impl SaveTemplateDialog {
             replace,
         };
 
-        self.busy = true;
+        self.set_busy(true, cx);
         self.overwrite_open = false;
         self.error = None;
         cx.notify();
@@ -784,7 +793,7 @@ impl SaveTemplateDialog {
                 .spawn(async move { lease.run::<ProjectTemplateSave>(&Actor::User, input) })
                 .await;
             let _ = this.update(cx, |d, cx| {
-                d.busy = false;
+                d.set_busy(false, cx);
                 d.task = None;
                 match res {
                     Ok(_) => {
@@ -792,7 +801,7 @@ impl SaveTemplateDialog {
                     }
                     Err(err) => {
                         log::warn!("project_template.save failed: {err}");
-                        d.error = Some(keys::k4_pages::SAVE_FAILED);
+                        d.error = Some(keys::project_templates::SAVE_FAILED);
                         cx.notify();
                     }
                 }
@@ -1094,18 +1103,21 @@ impl Render for SaveTemplateDialog {
         // Keep the header and actions visible on shorter windows and when
         // the project's instructions take many lines. Both panes can scroll.
         let pane_height = (window.viewport_size().height - px(150.0)).max(px(0.0));
-        let tree_height = (pane_height - px(26.0)).clamp(px(0.0), px(TREE_HEIGHT));
 
         let mut tree_rows = Vec::new();
         if let Some(roots) = self.snapshot.as_ref().map(|s| s.roots.clone()) {
             self.render_tree_rows(&roots, 0, &mut tree_rows, window, cx);
         }
 
+        // As tall as the right column (UP, kernel-v5 §15 item 50): the row
+        // stretches both, up to the panes' height; it stopped short of the
+        // right column at a fixed height before.
         let tree_box = div()
             .id("v3-save-tpl-tree")
             .debug_selector(|| "v3-save-tpl-tree".into())
             .w_full()
-            .h(tree_height)
+            .flex_1()
+            .min_h_0()
             .p(px(4.0))
             .bg(p.page.solid())
             .border(px(0.5))
@@ -1118,14 +1130,19 @@ impl Render for SaveTemplateDialog {
 
         let left_col = div()
             .w(px(LEFT_COL_WIDTH))
+            .max_h(pane_height)
             .flex_none()
             .flex()
             .flex_col()
-            .child(label_above(
-                t(cx, keys::k4_pages::ENTRIES),
-                tree_box.into_any_element(),
-                p,
-            ));
+            .child(
+                label_above(
+                    t(cx, keys::k4_pages::ENTRIES),
+                    tree_box.into_any_element(),
+                    p,
+                )
+                .flex_1()
+                .min_h_0(),
+            );
 
         let book_summary = self.book_summary_text(cx);
         let rail_summary = self.rail_summary_text(cx);
@@ -1298,7 +1315,7 @@ impl Render for SaveTemplateDialog {
             .w_full()
             .flex()
             .flex_row()
-            .items_start()
+            .items_stretch()
             .gap(px(20.0))
             .on_mouse_down(MouseButton::Left, {
                 let entity = entity.clone();
@@ -1315,6 +1332,7 @@ impl Render for SaveTemplateDialog {
             .child(
                 div()
                     .id("v3-save-tpl-form-scroll")
+                    .debug_selector(|| "v3-save-tpl-form-scroll".into())
                     .flex_1()
                     .min_w_0()
                     .max_h(pane_height)
@@ -1339,8 +1357,16 @@ impl Render for SaveTemplateDialog {
                 .items_center()
                 .gap(px(6.0))
                 .text_color(p.danger.solid())
-                .child(sand::icon(Icon::StatusWarning, 13.0, p.danger.solid()))
-                .child(t(cx, key))
+                .child(
+                    div()
+                        .debug_selector(|| "v3-save-tpl-error-warning".into())
+                        .child(sand::icon(Icon::StatusWarning, 13.0, p.danger.solid())),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || key.name().into())
+                        .child(t(cx, key)),
+                )
         });
 
         let close_entity = entity.clone();

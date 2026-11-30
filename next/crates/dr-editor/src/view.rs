@@ -98,6 +98,7 @@ pub struct ChapterEditor {
     immersive: bool,
     /// The page a body is part of ([`Self::set_page_scroll`]).
     page_scroll: Option<gpui_prose::render::PageScroll>,
+    commit_playback: Option<gpui_prose::playback::CommitPlaybackOptions>,
     _editor_events: Subscription,
     _ws_events: dr_workspace::events::Subscription,
 }
@@ -196,6 +197,7 @@ impl ChapterEditor {
     ) -> ChapterEditor {
         let base_style = ProseStyle::default();
         let extension = Rc::new(Self::extension(&ws, book));
+        extension.set_appearance(settings.link_appearance());
         let (editor, editor_events, embeds) = Self::editor_on(
             &ws,
             book,
@@ -214,6 +216,11 @@ impl ChapterEditor {
         let decor =
             crate::decor::Decor::new(&ws, book, doc_id, &editor, extension.clone(), window, cx);
         let dictation = cx.new(|cx| dr_ui::dictation::Dictation::new(window, cx));
+        if !settings.comment_marks_visible {
+            decor
+                .layers()
+                .update(cx, |l, cx| l.set_comment_marks_visible(false, cx));
+        }
         let mut this = ChapterEditor {
             ws,
             book: book.to_owned(),
@@ -234,6 +241,7 @@ impl ChapterEditor {
             drop_gap: None,
             immersive: false,
             page_scroll: None,
+            commit_playback: None,
             _editor_events: editor_events,
             _ws_events: ws_events,
         };
@@ -276,6 +284,7 @@ impl ChapterEditor {
                 cx,
             );
             a.set_auto_links(settings.auto_entity_links);
+            a.set_entity_link_interactive(settings.entity_link_interactive);
             a.set_note(note);
             a.set_extension(ext);
             a
@@ -313,6 +322,10 @@ impl ChapterEditor {
                 crate::assist::AssistEvent::InsertMaterial { material, .. } => {
                     this.insert_material(material, window, cx);
                 }
+                // The host shows the row (dr-view-page).
+                // The page host writes the switch (`dr-view-page`).
+                crate::assist::AssistEvent::RelationPlaced { .. }
+                | crate::assist::AssistEvent::AutoLink { .. } => {}
             },
         );
         (assist, events)
@@ -386,7 +399,7 @@ impl ChapterEditor {
                 body_style,
                 gpui_prose::EditorOptions {
                     flow,
-                    ..Default::default()
+                    ..crate::editor_options()
                 },
                 window,
                 cx,
@@ -614,7 +627,13 @@ impl ChapterEditor {
         self.dictation.update(cx, |view, cx| view.reset(cx));
         self.doc_id = doc_id.to_owned();
         let page = self.page_scroll.clone();
-        self.editor.update(cx, |e, _| e.set_page_scroll(page));
+        let playback = self.commit_playback.clone();
+        self.editor.update(cx, |e, cx| {
+            e.set_page_scroll(page);
+            if let Some(options) = playback {
+                e.set_commit_playback(Some(options), cx);
+            }
+        });
         if self.pages.has_chrome() {
             self.pages.attach(&self.editor, cx);
             self.refresh_page(cx);
@@ -627,6 +646,11 @@ impl ChapterEditor {
         });
         self.decor
             .rebind(&self.ws, &self.book, doc_id, &self.editor, window, cx);
+        if !self.settings.comment_marks_visible {
+            self.decor_layers()
+                .clone()
+                .update(cx, |l, cx| l.set_comment_marks_visible(false, cx));
+        }
         self.todos = self.find_todos(cx);
         self.tasks = self.find_tasks(cx);
         cx.emit(ChapterEditorEvent::TodoMarkers(self.todos.clone()));
@@ -634,19 +658,42 @@ impl ChapterEditor {
         Ok(())
     }
 
-    /// Applies new settings (sizes, spacing, paper width).
+    /// Applies new settings (sizes, spacing, paper width, link appearance, etc.).
     pub fn set_settings(&mut self, settings: EditorSettings, cx: &mut Context<Self>) {
         if settings == self.settings {
             return;
         }
+        let auto_changed = settings.auto_entity_links != self.settings.auto_entity_links;
+        let appearance_changed = settings.link_appearance() != self.settings.link_appearance();
+        let comments_changed =
+            settings.comment_marks_visible != self.settings.comment_marks_visible;
         self.settings = settings;
         let style = self.settings.style_for(&self.base_style, self.immersive);
         if let Some(embeds) = &self.embeds {
             embeds.restyle(style.clone(), cx);
         }
+        if appearance_changed {
+            self.extension
+                .set_appearance(self.settings.link_appearance());
+        }
         self.editor.update(cx, |e, cx| e.set_style(style, cx));
         let auto = self.settings.auto_entity_links;
-        self.assist.update(cx, |a, _| a.set_auto_links(auto));
+        let interactive = self.settings.entity_link_interactive;
+        self.assist.update(cx, |a, _| {
+            a.set_auto_links(auto);
+            a.set_entity_link_interactive(interactive);
+        });
+        if auto_changed || appearance_changed {
+            self.decor_layers()
+                .clone()
+                .update(cx, |l, cx| l.refresh_links(cx));
+        }
+        if comments_changed {
+            let visible = self.settings.comment_marks_visible;
+            self.decor_layers()
+                .clone()
+                .update(cx, |l, cx| l.set_comment_marks_visible(visible, cx));
+        }
         cx.notify();
     }
 
@@ -712,7 +759,22 @@ impl ChapterEditor {
         cx: &mut Context<Self>,
     ) {
         self.page_scroll = page.clone();
+        let handle = page.as_ref().map(|p| p.handle.clone());
         self.editor.update(cx, |e, _| e.set_page_scroll(page));
+        self.assist.update(cx, |a, _| a.set_page(handle));
+    }
+
+    /// Enables or disables post-commit grapheme reveal playback for matching
+    /// external commits (for example `CommitPlaybackOptions::new("agent:")`),
+    /// preserving the setting across [`Self::switch_to`].
+    pub fn set_commit_playback(
+        &mut self,
+        options: Option<gpui_prose::playback::CommitPlaybackOptions>,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_playback = options.clone();
+        self.editor
+            .update(cx, |e, cx| e.set_commit_playback(options, cx));
     }
 
     pub fn todo_markers(&self) -> &[TodoMarker] {

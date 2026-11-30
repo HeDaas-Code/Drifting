@@ -56,6 +56,9 @@ actions!(
         /// Settings → 本地数据 「选择备份…」: replaces the library with a
         /// backup (M41, `dr-view-transfer` takes it).
         RestoreLibrary,
+        /// Settings → 本地数据 「导出 Markdown ZIP」: exports every live project
+        /// as a relational Markdown archive with Wiki links (`dr-view-transfer` takes it).
+        ExportAllRelationalMarkdown,
         /// Esc: closes the topmost layer (a popover, Settings, a panel fill).
         Dismiss,
     ]
@@ -141,8 +144,9 @@ pub mod left {
 /// RL (`v5-tracks.md` § RL, kernel-v5 § 19): after a relation is made in
 /// place in the prose, the right sidebar opens on 「关系」, scrolls to row
 /// `row` of the open book and flashes it. The prose side dispatches it; the
-/// relations rail handles it on the workspace. Until a rail is registered
-/// nothing handles it and nothing happens.
+/// workspace handles it (`Workspace::reveal_relation_row`) and the rail
+/// (`dr-view-relations`) scrolls to the row once it has drawn it
+/// ([`crate::relations::request_reveal`]).
 #[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
 #[action(namespace = workspace, no_json)]
 pub struct RevealRelationRow {

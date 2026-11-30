@@ -1,7 +1,7 @@
 //! The two sidebars (workspace.md): a drawer from each window edge, one or
 //! two halves, each half its own tab row over its own panel.
 //!
-//! - Left: 章节 / 要素 / 构想; right: 审阅 / 素材库 / 统计 / 帮手.
+//! - Left: 章节 / 要素 / 构想; right: 审阅 / 关系 / 素材库 / 统计 / 帮手.
 //! - Opening and closing is the structural motion (420 ms); switching a
 //!   half's tab pushes its panel like a block of ice (265 ms), and the glass
 //!   block under the tab rides the same push.
@@ -41,7 +41,7 @@ use dr_workspace::dto::GroupInfo;
 use gpui::{
     AnyElement, App, AppContext as _, Context, DragMoveEvent, ElementId, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, TextRun,
-    Window, div, prelude::FluentBuilder as _, px, uniform_list,
+    Window, div, prelude::FluentBuilder as _, px, relative, uniform_list,
 };
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,9 @@ impl LeftTab {
 #[serde(rename_all = "kebab-case")]
 pub enum RightTab {
     Review,
+    /// 「关系」 (RL, `kernel-v5.md` §19): drawn by a module
+    /// ([`crate::pages::set_relations`]); it never fills the window.
+    Relations,
     Library,
     Stats,
     /// Agent.
@@ -82,8 +85,9 @@ pub enum RightTab {
 }
 
 impl RightTab {
-    pub const ORDER: [RightTab; 4] = [
+    pub const ORDER: [RightTab; 5] = [
         RightTab::Review,
+        RightTab::Relations,
         RightTab::Library,
         RightTab::Stats,
         RightTab::Companion,
@@ -92,6 +96,7 @@ impl RightTab {
     pub fn label(self) -> Key {
         match self {
             RightTab::Review => keys::right_sidebar::tabs::REVIEW,
+            RightTab::Relations => keys::v5_relations::TAB,
             RightTab::Library => keys::right_sidebar::tabs::LIBRARY,
             RightTab::Stats => keys::right_sidebar::tabs::STATS,
             RightTab::Companion => keys::v3_settings::RAIL_AGENT,
@@ -108,6 +113,38 @@ pub enum Side {
 /// What a sidebar's resize handle drags.
 #[derive(Clone, Copy, Debug)]
 pub struct ResizeDrag(pub Side);
+
+/// What the divider between two panes inside a split sidebar drags.
+#[derive(Clone, Copy, Debug)]
+pub struct SidebarSplitDrag(pub Side);
+
+pub fn on_split_drag(
+    ws: &mut Workspace,
+    e: &DragMoveEvent<SidebarSplitDrag>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let x = f32::from(e.event.position.x);
+    let window_w = f32::from(window.viewport_size().width);
+    match e.drag(cx).0 {
+        Side::Left => {
+            if ws.is_filled(FillPlace::Left) {
+                return;
+            }
+            let w = ws.left.width.max(1.0);
+            ws.left.panes.set_ratio(x / w);
+        }
+        Side::Right => {
+            if ws.is_filled(FillPlace::Right) {
+                return;
+            }
+            let w = ws.right.width.max(1.0);
+            let left_edge = window_w - w;
+            ws.right.panes.set_ratio((x - left_edge) / w);
+        }
+    }
+    ws.changed(cx);
+}
 
 /// The drag preview of a resize: nothing follows the pointer.
 pub struct NoPreview;
@@ -209,7 +246,23 @@ pub fn left(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
     let window_w = f32::from(window.viewport_size().width);
     let (inner_w, visible) = ws.sidebar_drawn_widths(Side::Left, window_w);
     let can_resize = !ws.is_filled(FillPlace::Left) || ws.can_drag_fill_edge(Side::Left);
-    let body = if ws.book.v3().is_some()
+    // The page in front brings its own left column (the module workbench's
+    // 「装什么」, CM3, `page_panels.rs`).
+    let body = if let Some(panels) = ws.page_panels() {
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .pt(px(TITLEBAR_HEIGHT))
+            .child(
+                div()
+                    .id("left-page-panel")
+                    .debug_selector(|| "left-page-panel".into())
+                    .flex_1()
+                    .min_h_0()
+                    .child(panels.left.clone()),
+            )
+    } else if ws.book.v3().is_some()
         && let Some(library) = ws.library.clone()
     {
         let host = crate::pages::PageViewHost {
@@ -218,33 +271,122 @@ pub fn left(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>
             book_id: ws.book_id.clone(),
             book: ws.book.clone(),
         };
-        let panel = ws
+        let primary = ws
             .v3_sidebar
             .get_or_insert_with(|| cx.new(|cx| crate::v3::sidebar::Sidebar::new(host.clone(), cx)))
             .clone();
+        let is_split = ws.left.panes.is_split();
+        let left_filled = ws.is_filled(FillPlace::Left);
         let want_struct = std::mem::take(&mut ws.want_template_structure);
         let new_template = std::mem::take(&mut ws.want_new_template);
         let want_keyboard = ws.take_left_keyboard_wish();
-        panel.update(cx, |panel, cx| {
-            panel.sync(host, cx);
-            panel.sync_fill(ws.is_filled(FillPlace::Left), &ws.tab_fill_layouts, cx);
-            if want_struct {
-                panel.enter_structure(window, cx);
-            }
-            if new_template {
-                panel.new_structure_template(window, cx);
-            }
-            // ⌘⇧L (KB): the Tab's tree or the Tab row takes the keyboard.
-            if want_keyboard {
-                panel.take_keyboard(window, cx);
-            }
-        });
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .pt(px(TITLEBAR_HEIGHT))
-            .child(div().flex_1().min_h_0().child(panel))
+        let theme = Theme::of(window, cx);
+        let p = theme.palette;
+        if is_split {
+            let secondary = ws
+                .v3_sidebar_secondary
+                .get_or_insert_with(|| {
+                    cx.new(|cx| crate::v3::sidebar::Sidebar::new_secondary(host.clone(), cx))
+                })
+                .clone();
+            // Dual-pane Fill rule: when left sidebar is split and enters Fill,
+            // only the inner (middle-adjacent) pane expands while the outer
+            // (window-edge) pane stays intact at its pre-fill width.
+            primary.update(cx, |panel, cx| {
+                panel.sync(host.clone(), cx);
+                panel.sync_fill(false, &ws.tab_fill_layouts, cx);
+                panel.set_pane_controls(false, true, cx);
+                if want_keyboard {
+                    panel.take_keyboard(window, cx);
+                }
+            });
+            secondary.update(cx, |panel, cx| {
+                panel.sync(host, cx);
+                panel.sync_fill(left_filled, &ws.tab_fill_layouts, cx);
+                panel.set_pane_controls(false, true, cx);
+                if want_struct {
+                    panel.enter_structure(window, cx);
+                }
+                if new_template {
+                    panel.new_structure_template(window, cx);
+                }
+            });
+            let outer_w = (ws.left.width * ws.left.panes.ratio).round().max(180.0);
+            let outer_pane = div()
+                .h_full()
+                .min_w_0()
+                .overflow_hidden()
+                .when(left_filled, |el| el.flex_none().w(px(outer_w)))
+                .when(!left_filled, |el| el.w(relative(ws.left.panes.ratio)))
+                .child(primary);
+            let divider = if left_filled {
+                div()
+                    .flex_none()
+                    .w(px(0.5))
+                    .h_full()
+                    .bg(p.local_hairline())
+                    .into_any_element()
+            } else {
+                div()
+                    .id("left-split-divider")
+                    .flex_none()
+                    .w(px(5.0))
+                    .mx(px(-2.0))
+                    .h_full()
+                    .cursor_col_resize()
+                    .flex()
+                    .justify_center()
+                    .on_drag(SidebarSplitDrag(Side::Left), |_, _, _, cx| {
+                        cx.new(|_| NoPreview)
+                    })
+                    .child(div().w(px(0.5)).h_full().bg(p.local_hairline()))
+                    .into_any_element()
+            };
+            let inner_pane = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .child(secondary);
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .pt(px(TITLEBAR_HEIGHT))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_row()
+                        .child(outer_pane)
+                        .child(divider)
+                        .child(inner_pane),
+                )
+        } else {
+            let can_split = !left_filled && ws.left.panes.can_split && ws.left.panes.keep_single;
+            primary.update(cx, |panel, cx| {
+                panel.sync(host, cx);
+                panel.sync_fill(left_filled, &ws.tab_fill_layouts, cx);
+                panel.set_pane_controls(can_split, false, cx);
+                if want_struct {
+                    panel.enter_structure(window, cx);
+                }
+                if new_template {
+                    panel.new_structure_template(window, cx);
+                }
+                // ⌘⇧L (KB): the Tab's tree or the Tab row takes the keyboard.
+                if want_keyboard {
+                    panel.take_keyboard(window, cx);
+                }
+            });
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .pt(px(TITLEBAR_HEIGHT))
+                .child(div().flex_1().min_h_0().child(primary))
+        }
     } else {
         div().size_full().flex().flex_col()
     };
@@ -267,24 +409,25 @@ pub fn right(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace
     let window_w = f32::from(window.viewport_size().width);
     let (inner_w, visible) = ws.sidebar_drawn_widths(Side::Right, window_w);
     let can_resize = !ws.is_filled(FillPlace::Right) || ws.can_drag_fill_edge(Side::Right);
-    let fill_t = ws.fill.progress(FillPlace::Right);
-    let panes = if ws.is_filled(FillPlace::Right) || fill_t > 0.0 {
-        let focused = ws.right.panes.focused_tab();
-        let id = ws.right.panes.focused;
-        Panes {
-            panes: vec![crate::panes::Pane { id, tab: focused }],
-            focused: id,
-            can_split: false,
-            split_edge: ws.right.panes.split_edge,
-            keep_single: true,
-        }
-    } else {
-        ws.right.panes.clone()
-    };
-    let body = panes_row(ws, Side::Right, &panes, fill_t > 0.0, window, cx)
-        .when(fill_t > 0.0, |el| {
-            el.pt(px((TITLEBAR_HEIGHT * fill_t).round()))
-        });
+    // The page in front brings its own right tabs, then the Agent (CM3).
+    if let Some(panels) = ws.page_panels().cloned() {
+        let body = page_panes(ws, &panels, window, cx);
+        return column(
+            Side::Right,
+            inner_w,
+            visible,
+            can_resize,
+            false,
+            ws.right.shown(),
+            ws.fill.animating(),
+            body,
+            window,
+            cx,
+        );
+    }
+    let filled = ws.is_filled(FillPlace::Right) || ws.fill.progress(FillPlace::Right) > 0.0;
+    let panes = ws.right.panes.clone();
+    let body = panes_row(ws, Side::Right, &panes, filled, window, cx);
     column(
         Side::Right,
         inner_w,
@@ -297,6 +440,134 @@ pub fn right(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace
         window,
         cx,
     )
+}
+
+/// The right column while the page in front brings its tabs
+/// ([`crate::pages::PagePanels`]): one pane, its tab row on the title bar's
+/// band as a pane's (the moons' slot kept), the page's tabs then 「Agent」;
+/// a page tab's body straight under the row, the Agent with its own header
+/// row, the same conversation as the 「Agent」 tab of the usual column.
+fn page_panes(
+    ws: &mut Workspace,
+    panels: &crate::pages::PagePanels,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> gpui::Div {
+    use crate::pages::AGENT_TAB;
+    let theme = Theme::of(window, cx);
+    let p = theme.palette;
+    let Some(target) = ws.nav.current().cloned() else {
+        return div();
+    };
+    let mut labels: Vec<SharedString> = panels.right.iter().map(|tab| t(cx, tab.label)).collect();
+    labels.push(t(cx, RightTab::Companion.label()));
+    let slugs: Rc<Vec<SharedString>> = Rc::new(
+        panels
+            .right
+            .iter()
+            .map(|tab| tab.slug.clone())
+            .chain([SharedString::new_static(AGENT_TAB)])
+            .collect(),
+    );
+    let current = ws
+        .page_tab()
+        .unwrap_or_else(|| SharedString::new_static(AGENT_TAB));
+    let selected = slugs.iter().position(|s| *s == current).unwrap_or(0);
+    let entity = cx.entity();
+    let change = slugs.clone();
+    let tabs = Segmented::new("right-page-tabs", labels, selected)
+        .motion(motion::PUSH)
+        .report_selected()
+        .font(Role::Structure)
+        .text_size(theme.scale.label)
+        .on_change(move |i, _, cx| {
+            if let Some(slug) = change.get(i) {
+                let slug = slug.clone();
+                let target = target.clone();
+                entity.update(cx, |ws, cx| ws.show_page_tab(&target, &slug, cx));
+            }
+        });
+    let tab_row = div()
+        .id("right-page-tab-row")
+        .debug_selector(|| "right-page-tab-row".into())
+        .flex_none()
+        .h(px(TITLEBAR_HEIGHT))
+        .pl(px(6.0))
+        .pr(px(RIGHT_TOGGLE_END + TOGGLE_GAP))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(6.0))
+        .child(crate::pages::anchor(
+            crate::pages::anchors::AGENT_TAB,
+            tabs,
+            cx,
+        ))
+        .child(div().flex_1());
+    let tab_row = chrome::drag_region(tab_row, cx);
+    let agent = slugs.get(selected).is_some_and(|s| s.as_ref() == AGENT_TAB);
+    let header_h = (theme.scale.row_height * 1.25).max(40.0);
+    let companion = agent
+        .then(|| companion_panel(ws, crate::panes::PaneId::Primary, window, cx))
+        .flatten();
+    let header = agent.then(|| {
+        div()
+            .flex_none()
+            .h(px(header_h))
+            .pl(px(12.0))
+            .pr(px(10.0))
+            .border_t(px(0.5))
+            .border_color(p.local_hairline())
+            .flex()
+            .flex_row()
+            .items_center()
+            .children(
+                companion
+                    .as_ref()
+                    .map(|c| div().size_full().child(c.head.clone())),
+            )
+    });
+    let bodies: Rc<Vec<(SharedString, gpui::AnyView)>> = Rc::new(
+        panels
+            .right
+            .iter()
+            .map(|tab| (tab.slug.clone(), tab.body.clone()))
+            .collect(),
+    );
+    let agent_body = companion.map(|c| c.body);
+    let body = Push::new(
+        "right-page-push",
+        slugs.get(selected).cloned().unwrap_or_default(),
+        selected,
+        move |slug, _, _| {
+            if slug.as_ref() == AGENT_TAB {
+                return match &agent_body {
+                    Some(body) => body.clone().into_any_element(),
+                    None => div().into_any_element(),
+                };
+            }
+            bodies
+                .iter()
+                .find(|(s, _)| s == slug)
+                .map(|(_, body)| body.clone().into_any_element())
+                .unwrap_or_else(|| div().into_any_element())
+        },
+    );
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .child(tab_row)
+        .children(header)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .when(!agent, |el| {
+                    el.border_t(px(0.5)).border_color(p.local_hairline())
+                })
+                .child(body),
+        )
 }
 
 /// The sidebar content slides with its edge.
@@ -379,7 +650,7 @@ fn panes_row<T>(
     ws: &mut Workspace,
     side: Side,
     panes: &Panes<T>,
-    below_titlebar: bool,
+    filled: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> gpui::Div
@@ -390,25 +661,77 @@ where
     let p = theme.palette;
     let n = panes.panes.len();
     let mut row = div().flex_1().min_h_0().flex().flex_row();
+    let outer_fixed_w = if n == 2 && filled {
+        match side {
+            Side::Left => (ws.left.width * panes.ratio).round().max(180.0),
+            Side::Right => (ws.right.width * (1.0 - panes.ratio)).round().max(180.0),
+        }
+    } else {
+        0.0
+    };
     for (i, pane) in panes.panes.iter().enumerate() {
-        let outer = !below_titlebar
+        let outer = match side {
+            Side::Left => i == 0,
+            Side::Right => i == n - 1,
+        };
+        let is_filling = filled
             && match side {
-                Side::Left => i == 0,
-                Side::Right => i == n - 1,
+                Side::Left => i == n - 1,
+                Side::Right => i == 0,
             };
         let split_button =
-            (n == 1 && panes.can_split && panes.keep_single).then_some(panes.split_edge);
-        let el = pane_view(ws, side, pane.id, pane.tab, outer, split_button, window, cx);
-        row = row.child(
+            (!filled && n == 1 && panes.can_split && panes.keep_single).then_some(panes.split_edge);
+        let el = pane_view(
+            ws,
+            side,
+            pane.id,
+            pane.tab,
+            outer,
+            is_filling,
+            split_button,
+            window,
+            cx,
+        );
+        if i == 1 {
+            if filled {
+                row = row.child(div().flex_none().w(px(0.5)).h_full().bg(p.local_hairline()));
+            } else {
+                let id = match side {
+                    Side::Left => "left-panes-divider",
+                    Side::Right => "right-panes-divider",
+                };
+                row = row.child(
+                    div()
+                        .id(id)
+                        .flex_none()
+                        .w(px(5.0))
+                        .mx(px(-2.0))
+                        .h_full()
+                        .cursor_col_resize()
+                        .flex()
+                        .justify_center()
+                        .on_drag(SidebarSplitDrag(side), |_, _, _, cx| cx.new(|_| NoPreview))
+                        .child(div().w(px(0.5)).h_full().bg(p.local_hairline())),
+                );
+            }
+        }
+        let cell = if n == 2 && filled && !is_filling {
             div()
-                .flex_1()
+                .flex_none()
+                .w(px(outer_fixed_w))
                 .min_w_0()
                 .h_full()
-                .when(i > 0, |el| {
-                    el.border_l(px(0.5)).border_color(p.local_hairline())
-                })
-                .child(el),
-        );
+                .overflow_hidden()
+        } else if n == 2 && !filled && i == 0 {
+            div()
+                .w(relative(panes.ratio))
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+        } else {
+            div().flex_1().min_w_0().h_full().overflow_hidden()
+        };
+        row = row.child(cell.child(el));
     }
     div().size_full().flex().flex_col().child(row)
 }
@@ -432,7 +755,7 @@ pub trait PanelTab: Sized + 'static {
         pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) -> AnyElement;
+    ) -> Option<AnyElement>;
     fn body(
         self,
         ws: &Workspace,
@@ -450,6 +773,7 @@ impl PanelTab for RightTab {
     fn slug(self) -> &'static str {
         match self {
             RightTab::Review => "review",
+            RightTab::Relations => "relations",
             RightTab::Library => "library",
             RightTab::Stats => "stats",
             RightTab::Companion => "companion",
@@ -463,7 +787,8 @@ impl PanelTab for RightTab {
         cx: &mut Context<Workspace>,
     ) {
         let filled = ws.is_filled(FillPlace::Right);
-        if filled && ws.right.panes.focused_tab() == tab {
+        let is_fill_pane = pane == ws.right_fill_pane_id();
+        if filled && is_fill_pane && ws.right_fill_tab() == tab {
             return;
         }
         if !ws.right.panes.click(pane, tab) {
@@ -485,7 +810,7 @@ impl PanelTab for RightTab {
         pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         right_header(self, ws, pane, window, cx)
     }
     fn body(
@@ -513,6 +838,7 @@ impl Workspace {
     pub fn review_visible(&self, pane: PaneId) -> bool {
         self.right.open
             && !self.immersive
+            && !self.page_panels_shown()
             && !self.covered()
             && self
                 .right
@@ -520,7 +846,6 @@ impl Workspace {
                 .panes
                 .iter()
                 .any(|shown| shown.id == pane && shown.tab == RightTab::Review)
-            && (!self.is_filled(FillPlace::Right) || self.right.panes.focused == pane)
     }
 
     /// Whether this cached companion body is still shown in its own pane.
@@ -530,9 +855,16 @@ impl Workspace {
             return false;
         }
         let panels = self.companion.borrow();
+        // A page's right column (CM3) shows the primary pane's Agent.
+        if self.page_panels_shown() {
+            return self.page_tab().as_deref() == Some(crate::pages::AGENT_TAB)
+                && panels
+                    .get(pane_slug(PaneId::Primary))
+                    .and_then(Option::as_ref)
+                    .is_some_and(|panel| panel.body.entity_id() == body);
+        }
         self.right.panes.panes.iter().any(|pane| {
             pane.tab == RightTab::Companion
-                && (!self.is_filled(FillPlace::Right) || self.right.panes.focused == pane.id)
                 && panels
                     .get(pane_slug(pane.id))
                     .and_then(Option::as_ref)
@@ -548,6 +880,7 @@ fn pane_view<T>(
     pane: PaneId,
     tab: T,
     outer: bool,
+    is_filling: bool,
     split_button: Option<crate::panes::Edge>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -607,34 +940,45 @@ where
     if split_at_start {
         tab_row = tab_row.child(split.take().expect("just checked"));
     }
-    // M24's tour rings the left tabs, and (until the Agent's own tab can be
-    // marked) the right ones.
-    let tabs = crate::pages::anchor(
-        if side == Side::Left {
-            crate::pages::anchors::LEFT_PANEL_TAB
-        } else {
-            crate::pages::anchors::AGENT_TAB
-        },
-        tabs,
-        cx,
-    );
-    tab_row = tab_row.child(tabs).child(div().flex_1());
+    // M24's tour rings the left tabs, and the Agent's tab on the right.
+    let tabs = if side == Side::Left {
+        crate::pages::anchor(crate::pages::anchors::LEFT_PANEL_TAB, tabs, cx)
+    } else {
+        match T::ORDER.iter().position(|tab| tab.slug() == "companion") {
+            Some(agent) => tabs
+                .wrap_option(
+                    agent,
+                    crate::pages::anchor_with(crate::pages::anchors::AGENT_TAB, cx),
+                )
+                .into_any_element(),
+            None => tabs.into_any_element(),
+        }
+    };
+    // Smoke #8/#10: when the right panel fills the center column, right-align
+    // its tabs beside the right moon pair instead of running into the left cluster.
+    if side == Side::Right && is_filling {
+        tab_row = tab_row.child(div().flex_1()).child(tabs);
+    } else {
+        tab_row = tab_row.child(tabs).child(div().flex_1());
+    }
     if let Some(button) = split {
         tab_row = tab_row.child(button);
     }
     let tab_row = chrome::drag_region(tab_row, cx);
     let header_h = (theme.scale.row_height * 1.25).max(40.0);
-    let header = div()
-        .flex_none()
-        .h(px(header_h))
-        .pl(px(12.0))
-        .pr(px(10.0))
-        .border_t(px(0.5))
-        .border_color(p.local_hairline())
-        .flex()
-        .flex_row()
-        .items_center()
-        .child(tab.header(ws, pane, window, cx));
+    let header = tab.header(ws, pane, window, cx).map(|head| {
+        div()
+            .flex_none()
+            .h(px(header_h))
+            .pl(px(12.0))
+            .pr(px(10.0))
+            .border_t(px(0.5))
+            .border_color(p.local_hairline())
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(head)
+    });
     let index = selected;
     let ws_handle = cx.entity();
     let body = Push::new(
@@ -650,13 +994,22 @@ where
             ws_handle.update(cx, |ws, cx| tab.body(ws, pane, window, cx))
         },
     );
+    let has_header = header.is_some();
     div()
         .size_full()
         .flex()
         .flex_col()
         .child(tab_row)
-        .child(header)
-        .child(div().flex_1().min_h_0().child(body))
+        .children(header)
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .when(!has_header, |el| {
+                    el.border_t(px(0.5)).border_color(p.local_hairline())
+                })
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -673,8 +1026,9 @@ fn meta(text: SharedString, theme: &Theme) -> gpui::Div {
 }
 
 /// The 帮手 tab a module draws for `pane` ([`crate::pages::set_companion`]),
-/// made the first time the pane shows it, then kept.
-fn companion_panel(
+/// made the first time the pane shows it (or images are handed to it,
+/// [`Workspace::give_agent_images`]), then kept.
+pub(super) fn companion_panel(
     ws: &Workspace,
     pane: PaneId,
     window: &mut Window,
@@ -706,25 +1060,47 @@ fn library_panel(
     made
 }
 
+/// The 「关系」 tab a module draws for `pane` ([`crate::pages::set_relations`]),
+/// made the first time the pane shows it, then kept.
+fn relations_panel(
+    ws: &Workspace,
+    pane: PaneId,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<crate::pages::LeftPanel> {
+    let key = pane_slug(pane);
+    if let Some(made) = ws.relations_panel.borrow().get(key) {
+        return made.clone();
+    }
+    let made = crate::pages::relations_for(cx.weak_entity(), window, cx);
+    ws.relations_panel.borrow_mut().insert(key, made.clone());
+    made
+}
+
 fn right_header(
     tab: RightTab,
     ws: &Workspace,
     pane: PaneId,
     window: &mut Window,
     cx: &mut Context<Workspace>,
-) -> AnyElement {
+) -> Option<AnyElement> {
     let theme = Theme::of(window, cx);
     let row = div().size_full().flex().items_center();
     match tab {
-        RightTab::Review => row
-            .child(meta(t(cx, keys::right_sidebar::kickers::REVIEW), &theme))
-            .into_any_element(),
+        // Smoke #14: Review owns its own compact filter bar; drop the redundant 40px strip.
+        RightTab::Review => None,
+        RightTab::Relations => match relations_panel(ws, pane, window, cx) {
+            // RL: the module's head row.
+            Some(panel) => Some(div().size_full().child(panel.head).into_any_element()),
+            None => None,
+        },
         RightTab::Library => match library_panel(ws, pane, window, cx) {
             // M19: the module's head row.
-            Some(panel) => div().size_full().child(panel.head).into_any_element(),
-            None => row
-                .child(meta(t(cx, keys::right_sidebar::kickers::LIBRARY), &theme))
-                .into_any_element(),
+            Some(panel) => Some(div().size_full().child(panel.head).into_any_element()),
+            None => Some(
+                row.child(meta(t(cx, keys::right_sidebar::kickers::LIBRARY), &theme))
+                    .into_any_element(),
+            ),
         },
         RightTab::Stats => {
             use keys::right_sidebar::kickers::stats as k;
@@ -737,11 +1113,11 @@ fn right_header(
                 Some(Target::Entry { .. } | Target::Template(_)) => keys::v3_shell::ENTRIES,
                 Some(_) => keys::v3_shell::BOOK_VIEW,
             };
-            row.child(meta(t(cx, key), &theme)).into_any_element()
+            Some(row.child(meta(t(cx, key), &theme)).into_any_element())
         }
         RightTab::Companion => match companion_panel(ws, pane, window, cx) {
-            Some(panel) => div().size_full().child(panel.head).into_any_element(),
-            None => row.into_any_element(),
+            Some(panel) => Some(div().size_full().child(panel.head).into_any_element()),
+            None => None,
         },
     }
 }
@@ -893,6 +1269,10 @@ fn rows_view(
         .or_default()
         .clone();
     uniform_list(ElementId::Name(id), rows.len(), move |range, window, cx| {
+        let cards = window.use_keyed_state("legacy-sidebar-cards", cx, |_, _| {
+            dr_ui::components::hover_card::SidebarCards::default()
+        });
+        let cards = cards.read(cx).clone();
         let theme = Theme::of(window, cx);
         let wash = theme.palette.accent.alpha(0.08);
         range
@@ -923,7 +1303,7 @@ fn rows_view(
                             cx,
                         );
                         if *card {
-                            hover_card(id, el, target, &entity, &host)
+                            hover_card(id, el, target, &entity, &host, cards.clone())
                         } else {
                             el
                         }
@@ -1053,24 +1433,18 @@ fn hover_card(
     target: &Target,
     ws: &gpui::Entity<Workspace>,
     host: &crate::pages::PageMenuHost,
+    cards: dr_ui::components::hover_card::SidebarCards,
 ) -> AnyElement {
-    card(id, el, target, ws, host, Rc::default())
+    build_card(id, el, target, ws, host, Rc::default(), None)
+        .in_sidebar(dr_ui::components::hover_card::SidebarCard {
+            cards,
+            on_pointer_open: None,
+        })
+        .into_any_element()
 }
 
-/// `el` with `target`'s hover card, `extra` rows before the dangerous ones.
-fn card(
-    id: SharedString,
-    el: AnyElement,
-    target: &Target,
-    ws: &gpui::Entity<Workspace>,
-    host: &crate::pages::PageMenuHost,
-    extra: Rc<crate::pages::CardRows>,
-) -> AnyElement {
-    keyed_card(id, el, target, ws, host, extra, None)
-}
-
-/// [`card`], walked by the keyboard when `keys` is given (KB).
-fn keyed_card(
+/// A hover card for a page, with extra rows before the dangerous ones.
+fn build_card(
     id: SharedString,
     el: AnyElement,
     target: &Target,
@@ -1078,11 +1452,11 @@ fn keyed_card(
     host: &crate::pages::PageMenuHost,
     extra: Rc<crate::pages::CardRows>,
     keys: Option<gpui::Entity<dr_ui::components::CardKeys>>,
-) -> AnyElement {
+) -> dr_ui::components::HoverCard {
     let (target, ws, host) = (target.clone(), ws.clone(), host.clone());
     let card_id = id.clone();
     let body_keys = keys.clone();
-    let card = dr_ui::components::HoverCard::new(
+    dr_ui::components::HoverCard::new(
         ElementId::Name(format!("{id}-card").into()),
         el,
         move |window, cx| {
@@ -1097,13 +1471,8 @@ fn keyed_card(
                 cx,
             )
         },
-    );
-    match keys {
-        // The keyboard's card floats beside its row, tops level (the
-        // prototype: right of the left column); the pointer's stays below.
-        Some(keys) => card.keys(keys).beside().into_any_element(),
-        None => card.into_any_element(),
-    }
+    )
+    .when_some(keys, |card, keys| card.keys(keys).beside())
 }
 
 /// A page's hover card around a module's own element (M14's slabs and lane
@@ -1141,7 +1510,7 @@ pub fn page_hover_card_keyed(
     cx: &App,
 ) -> AnyElement {
     let host = crate::pages::PageMenuHost::of(ws, cx);
-    keyed_card(
+    build_card(
         id.into(),
         el.into_any_element(),
         target,
@@ -1150,6 +1519,31 @@ pub fn page_hover_card_keyed(
         Rc::new(rows),
         keys,
     )
+    .into_any_element()
+}
+
+/// The left sidebar's page card shares its slot with the rest of the list.
+pub fn sidebar_page_hover_card(
+    id: impl Into<SharedString>,
+    el: impl IntoElement,
+    target: &Target,
+    ws: &gpui::Entity<Workspace>,
+    keys: Option<gpui::Entity<dr_ui::components::CardKeys>>,
+    sidebar: dr_ui::components::hover_card::SidebarCard,
+    cx: &App,
+) -> AnyElement {
+    let host = crate::pages::PageMenuHost::of(ws, cx);
+    build_card(
+        id.into(),
+        el.into_any_element(),
+        target,
+        ws,
+        &host,
+        Rc::default(),
+        keys,
+    )
+    .in_sidebar(sidebar)
+    .into_any_element()
 }
 
 /// A page's hover card (the 0.1 client's `EntityHoverCard`): a chapter's
@@ -1358,6 +1752,23 @@ fn v3_stats_open(
     }))
 }
 
+fn v3_stats_open_history(
+    ws: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Option<dr_view_stats::v3_panel::OpenHistory> {
+    let owner = V3PanelOwner::of(ws)?;
+    let shell = cx.weak_entity();
+    Some(Rc::new(move |doc, name, window, cx| {
+        shell
+            .update(cx, |ws, cx| {
+                if owner.matches(ws) {
+                    ws.open_history(doc.clone(), &name, window, cx);
+                }
+            })
+            .ok();
+    }))
+}
+
 fn v3_review_open(
     ws: &Workspace,
     cx: &mut Context<Workspace>,
@@ -1396,6 +1807,20 @@ fn v3_review_open_agent(
     }))
 }
 
+fn right_pane_fill_width(ws: &Workspace, pane: PaneId, window: &Window) -> Option<f32> {
+    (ws.is_filled(FillPlace::Right) && pane == ws.right_fill_pane_id()).then(|| {
+        let total = ws.target_fill_width(Side::Right, f32::from(window.viewport_size().width));
+        if ws.right.panes.is_split() {
+            let outer = (ws.right.width * (1.0 - ws.right.panes.ratio))
+                .round()
+                .max(180.0);
+            (total - outer).max(240.0)
+        } else {
+            total
+        }
+    })
+}
+
 fn right_body(
     tab: RightTab,
     ws: &Workspace,
@@ -1403,10 +1828,22 @@ fn right_body(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
+    let fill_width = right_pane_fill_width(ws, pane, window);
     match tab {
         // M31: the 帮手 panel, when the app has one.
         RightTab::Companion => match companion_panel(ws, pane, window, cx) {
-            Some(panel) => div().size_full().child(panel.body).into_any_element(),
+            Some(panel) => {
+                crate::pages::notify_companion_fill_width(&panel.body, fill_width, cx);
+                div().size_full().child(panel.body).into_any_element()
+            }
+            None => div().size_full().into_any_element(),
+        },
+        // RL: the module's panel, when the app has one.
+        RightTab::Relations => match relations_panel(ws, pane, window, cx) {
+            Some(panel) => {
+                crate::pages::notify_relations_fill_width(&panel.body, fill_width, cx);
+                div().size_full().child(panel.body).into_any_element()
+            }
             None => div().size_full().into_any_element(),
         },
         // M19: the module's panel, when the app has one.
@@ -1465,11 +1902,24 @@ fn right_body(
                 return div().into_any_element();
             };
             let open = v3_stats_open(ws, cx);
+            let open_history = v3_stats_open_history(ws, cx);
+            let stats_id = format!("stats-{}", pane_slug(pane));
             let scope_label = match &scope {
                 dr_view_stats::v3::Scope::Book => keys::workspace_word_tally::BOOK,
                 dr_view_stats::v3::Scope::Entry { .. } => keys::k4_book::ENTRY_WORDS,
                 dr_view_stats::v3::Scope::Material(_) => keys::k4_book::MATERIAL_WORDS,
             };
+            let panel = dr_view_stats::v3_panel::panel(
+                &stats_id,
+                &ws.book_id,
+                scope,
+                locale,
+                platform,
+                open,
+                cx,
+            );
+            dr_view_stats::v3_panel::set_open_history(&stats_id, open_history, cx);
+            dr_view_stats::v3_panel::set_fill_width(&stats_id, fill_width, cx);
             div()
                 .id(SharedString::from(format!("v3-stats-{}", pane_slug(pane))))
                 .size_full()
@@ -1484,15 +1934,7 @@ fn right_body(
                         .size_full()
                         .role(gpui::Role::Group)
                         .aria_label(t(cx, scope_label))
-                        .child(dr_view_stats::v3_panel::panel(
-                            &format!("stats-{}", pane_slug(pane)),
-                            &ws.book_id,
-                            scope,
-                            locale,
-                            platform,
-                            open,
-                            cx,
-                        )),
+                        .child(panel),
                 )
                 .into_any_element()
         }
@@ -1523,11 +1965,13 @@ fn right_body(
                 marks,
                 cx,
             );
-            let fill_width = ws.is_filled(FillPlace::Right).then(|| {
-                ws.target_fill_width(Side::Right, f32::from(window.viewport_size().width))
+            let book_for_colors = ws.book.clone();
+            let mark_colors = Rc::new(move |target: &dr_view_review::v3::Target| {
+                v3_review_target(target.clone()).and_then(|t| book_for_colors.mark(&t).1)
             });
             dr_view_review::v3_panel::set_fill_width(&review_id, fill_width, cx);
             dr_view_review::v3_panel::set_open_agent(&review_id, open_agent, cx);
+            dr_view_review::v3_panel::set_mark_colors(&review_id, Some(mark_colors), cx);
             div()
                 .id(SharedString::from(format!("v3-review-{}", pane_slug(pane))))
                 .size_full()
@@ -1632,10 +2076,14 @@ pub fn notification_center(
                             div()
                                 .flex()
                                 .flex_row()
+                                .items_center()
                                 .gap(px(6.0))
                                 .font_role(Role::Index)
                                 .type_px(s.caption, s.line_caption)
                                 .text_color(p.muted().solid())
+                                .when(notice.running, |el| {
+                                    el.child(sand::icon(Icon::Rotate, 11.0, p.accent.solid()))
+                                })
                                 .child(t(cx, notice.source.label()))
                                 .child(notifications::ago(notice.at, now, cx)),
                         )
@@ -1646,6 +2094,17 @@ pub fn notification_center(
                                 .text_color(p.ink(1).solid())
                                 .child(notice.text.clone()),
                         )
+                        .when_some(notice.progress, |el, value| {
+                            el.child(
+                                div().pt(px(4.0)).child(
+                                    sand::Readout::new(
+                                        SharedString::from(format!("notice-progress-{id}")),
+                                        value,
+                                    )
+                                    .color(p.accent),
+                                ),
+                            )
+                        })
                         .when_some(notice.action.clone(), |el, action| {
                             let run = action.run.clone();
                             el.child(
@@ -1668,7 +2127,7 @@ pub fn notification_center(
                             )
                         }),
                 )
-                .when(!notice.pinned, |el| {
+                .when(!notice.pinned && !notice.running, |el| {
                     el.child(
                         PanelIconButton::new(
                             SharedString::from(format!("notice-{id}")),
@@ -1699,6 +2158,7 @@ pub fn notification_center(
             Button::new("notifications-clear", t(cx, keys::notifications::CLEAR))
                 .text()
                 .small()
+                .disabled(!Notifications::has_clearable(cx))
                 .on_click(|_, _, cx| Notifications::clear(cx)),
         );
     let panel = div()
@@ -1729,6 +2189,70 @@ pub fn notification_center(
         place,
         FloatLayer::Popover,
         glass::surface(Ground::flat(p.desk), panel),
+    )
+}
+
+/// Brief arrival pill shown under the bell for a few seconds when a new notice
+/// lands while the notification center is closed.
+pub fn arrival_flash(
+    ws: &Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<AnyElement> {
+    if ws.notifications_open || ws.immersive {
+        return None;
+    }
+    let text = Notifications::arrival_flash(cx)?.text.clone();
+    let theme = Theme::of(window, cx);
+    let p = theme.palette;
+    let s = theme.scale;
+    let entity = cx.entity();
+    let rect = (*overlay::use_bounds("bell-bounds", window, cx).read(cx))?;
+    let place = Place::Rect {
+        rect,
+        align: dr_ui::components::Align::Start,
+        gap: m::HOVER_CARD_GAP,
+    };
+    let card = div()
+        .id("notification-arrival-flash")
+        .occlude()
+        .cursor_pointer()
+        .max_w(px(300.0))
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(radius::SHEET))
+        .bg(p.desk.solid())
+        .shadow(float_shadow(p))
+        .child(slab_edge(p, radius::SHEET))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |ws, cx| {
+                ws.notifications_open = true;
+                Notifications::mark_read(cx);
+                cx.notify();
+            });
+        })
+        .child(sand::icon(Icon::Furin, 13.0, p.accent.solid()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_role(Role::Ui)
+                .type_px(s.secondary, s.line_body)
+                .text_color(p.ink(1).solid())
+                .child(text),
+        );
+    Some(
+        overlay::float(
+            place,
+            FloatLayer::Popover,
+            glass::surface(Ground::flat(p.desk), card),
+        )
+        .into_any_element(),
     )
 }
 

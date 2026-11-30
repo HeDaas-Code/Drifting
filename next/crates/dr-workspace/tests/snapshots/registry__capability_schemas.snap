@@ -633,6 +633,135 @@ expression: json
     "summary": "Record an imported file in the project's built-in asset library (bytes live in storage). The same bytes are one file: when the library has them already, that file's id is given back (restored from Recently Deleted if it was there)."
   },
   {
+    "access": "read",
+    "concurrency": "shared",
+    "input": {
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "include_data": {
+          "default": false,
+          "description": "For images up to 512 KiB, include a base64 `data:` URI when true.",
+          "type": "boolean"
+        },
+        "limit": {
+          "description": "Maximum extracted characters to return (default 8000, max 32000).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "offset": {
+          "default": 0,
+          "description": "Character offset into extracted PDF text (0-based).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "book",
+        "id"
+      ],
+      "title": "AssetReadContentIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "asset.read_content",
+    "output": {
+      "properties": {
+        "available_locally": {
+          "type": "boolean"
+        },
+        "data_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "height": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "next_offset": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pages": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "size": {
+          "format": "int64",
+          "type": "integer"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "text_total_chars": {
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "width": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "kind",
+        "mime",
+        "size",
+        "width",
+        "height",
+        "available_locally"
+      ],
+      "title": "AssetContent",
+      "type": "object"
+    },
+    "summary": "Read the content of an asset-library file (extracted text for PDFs with pagination, or metadata and optional bounded data URI for images)."
+  },
+  {
     "access": "write",
     "concurrency": "book",
     "input": {
@@ -1405,6 +1534,11 @@ expression: json
               "description": "This entry's own arrangement of a media module (`featured`, `grid`\nor `list`): `module_id -> arrangement`; a module not listed uses its\ntemplate's (`module.read` gives the effective one).",
               "type": "object"
             },
+            "auto_link": {
+              "default": false,
+              "description": "The entry's own 「自动链接」 (`kernel-v5.md` §16): whether its title\nand aliases link by themselves, and whether the automatic links to it\nshow as links (`entry.set_auto_link`).",
+              "type": "boolean"
+            },
             "below": {
               "anyOf": [
                 {
@@ -1550,6 +1684,7 @@ expression: json
             "mark",
             "template",
             "level",
+            "auto_link",
             "overrides",
             "fields",
             "kv",
@@ -3603,6 +3738,10 @@ expression: json
             "entry": {
               "type": "string"
             },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
+            },
             "start": {
               "format": "uint",
               "minimum": 0,
@@ -4211,6 +4350,10 @@ expression: json
             "entry": {
               "type": "string"
             },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
+            },
             "start": {
               "format": "uint",
               "minimum": 0,
@@ -4494,6 +4637,10 @@ expression: json
             "entry": {
               "type": "string"
             },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
+            },
             "start": {
               "format": "uint",
               "minimum": 0,
@@ -4588,6 +4735,10 @@ expression: json
             "entry": {
               "type": "string"
             },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
+            },
             "start": {
               "format": "uint",
               "minimum": 0,
@@ -4631,6 +4782,23 @@ expression: json
             }
           ],
           "description": "Commands accept plain text or text with explicit entry links. Replacing\na stored text, plain text keeps the links on the spans it leaves\nunchanged, while text with links states its visible links itself (one\nleft out comes off). A link to an entry in Recently Deleted on an\nunchanged span is always kept, and comes back with the entry."
+        },
+        "Target": {
+          "description": "A reference to an entity (comment or memory target).",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "kind": {
+              "description": "Canonical `entry`, `patch` or `comment`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "id"
+          ],
+          "type": "object"
         }
       },
       "properties": {
@@ -4663,6 +4831,17 @@ expression: json
             "string",
             "null"
           ]
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Re-target a non-checklist comment to another live entity, or `null` to\nunbind it into a floating comment (clearing module/part/anchor/block)."
         }
       },
       "required": [
@@ -4692,9 +4871,850 @@ expression: json
   {
     "access": "write",
     "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "module": {
+          "description": "A module that came with someone else's template or book (not in my modules).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "book",
+        "module"
+      ],
+      "title": "AdoptIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.adopt",
+    "output": {
+      "$defs": {
+        "ModuleSummary": {
+          "description": "One of my modules, as lists show it.",
+          "properties": {
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "blocks": {
+              "description": "Blocks, nested ones included.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "created_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "locale": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "origin": {
+              "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+              "type": "string"
+            },
+            "updated_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "origin",
+            "blocks"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "What 「另存一份」 and 「存进我的模块」 made.",
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSummary",
+          "description": "The new module of mine."
+        },
+        "templates": {
+          "description": "The entry templates of the book that now use it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "module",
+        "templates"
+      ],
+      "title": "Saved",
+      "type": "object"
+    },
+    "summary": "Keep a module that came with someone else's template or book in my modules (new id); this project's entry templates use it from now on and follow it."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "value": {
+          "description": "The module (`drifting.module`, format version 1)."
+        }
+      },
+      "required": [
+        "value"
+      ],
+      "title": "CreateIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.create",
+    "output": {
+      "description": "One of my modules, as lists show it.",
+      "properties": {
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocks": {
+          "description": "Blocks, nested ones included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "origin",
+        "blocks"
+      ],
+      "title": "ModuleSummary",
+      "type": "object"
+    },
+    "summary": "Make a new module in my modules from a module value (format drifting.module); it gets a new id."
+  },
+  {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
+      "properties": {
+        "author": {
+          "description": "The signed-in account's display name (left out or blank: no credit).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "path": {
+          "description": "The `.driftingmodule` file to write.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "path"
+      ],
+      "title": "ExportIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "custom_module.export",
+    "output": {
+      "properties": {
+        "bytes": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "path",
+        "bytes"
+      ],
+      "title": "ExportOut",
+      "type": "object"
+    },
+    "summary": "Write one of my modules to a .driftingmodule file (the same module is the same bytes every time)."
+  },
+  {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "IdIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "custom_module.get",
+    "output": {
+      "$defs": {
+        "ModuleSummary": {
+          "description": "One of my modules, as lists show it.",
+          "properties": {
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "blocks": {
+              "description": "Blocks, nested ones included.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "created_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "locale": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "origin": {
+              "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+              "type": "string"
+            },
+            "updated_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "origin",
+            "blocks"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "One of my modules with its value.",
+      "properties": {
+        "summary": {
+          "$ref": "#/$defs/ModuleSummary"
+        },
+        "value": true
+      },
+      "required": [
+        "summary",
+        "value"
+      ],
+      "title": "ModuleDetail",
+      "type": "object"
+    },
+    "summary": "Read one of my modules and its value."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "path": {
+          "description": "A `.driftingmodule` file on disk.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "title": "ImportIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.import",
+    "output": {
+      "description": "One of my modules, as lists show it.",
+      "properties": {
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocks": {
+          "description": "Blocks, nested ones included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "origin",
+        "blocks"
+      ],
+      "title": "ModuleSummary",
+      "type": "object"
+    },
+    "summary": "Validate a .driftingmodule file and add it to my modules as a new module (always a new one, with a new id)."
+  },
+  {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
+      "title": "ListIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "custom_module.list",
+    "output": {
+      "$defs": {
+        "ModuleSummary": {
+          "description": "One of my modules, as lists show it.",
+          "properties": {
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "blocks": {
+              "description": "Blocks, nested ones included.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "created_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "locale": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "origin": {
+              "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+              "type": "string"
+            },
+            "updated_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "origin",
+            "blocks"
+          ],
+          "type": "object"
+        }
+      },
+      "items": {
+        "$ref": "#/$defs/ModuleSummary"
+      },
+      "title": "Array_of_ModuleSummary",
+      "type": "array"
+    },
+    "summary": "List my modules (custom entry modules kept in this library), most recently changed first."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "IdIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.remove",
+    "output": {
+      "description": "The entity a command changed.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Done",
+      "type": "object"
+    },
+    "summary": "Delete one of my modules for good. Projects using it keep their copies and stop following it."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "RenameIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.rename",
+    "output": {
+      "description": "One of my modules, as lists show it.",
+      "properties": {
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocks": {
+          "description": "Blocks, nested ones included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "origin",
+        "blocks"
+      ],
+      "title": "ModuleSummary",
+      "type": "object"
+    },
+    "summary": "Rename one of my modules; every project using it gets the new name."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "module": {
+          "description": "The module the book's entry templates use now (its copy's id).",
+          "type": "string"
+        },
+        "value": {
+          "description": "The value to save: left out, the book's copy as it is."
+        }
+      },
+      "required": [
+        "book",
+        "module"
+      ],
+      "title": "SaveAsIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.save_as",
+    "output": {
+      "$defs": {
+        "ModuleSummary": {
+          "description": "One of my modules, as lists show it.",
+          "properties": {
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "blocks": {
+              "description": "Blocks, nested ones included.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "created_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "id": {
+              "type": "string"
+            },
+            "locale": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "origin": {
+              "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+              "type": "string"
+            },
+            "updated_at": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "name",
+            "origin",
+            "blocks"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "What 「另存一份」 and 「存进我的模块」 made.",
+      "properties": {
+        "module": {
+          "$ref": "#/$defs/ModuleSummary",
+          "description": "The new module of mine."
+        },
+        "templates": {
+          "description": "The entry templates of the book that now use it.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "module",
+        "templates"
+      ],
+      "title": "Saved",
+      "type": "object"
+    },
+    "summary": "Save a module this project uses as a new module of mine (new id) and make this project's entry templates use it; the module it used before is not changed."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "description": "A book.",
+      "properties": {
+        "book": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "book"
+      ],
+      "title": "BookIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.sync_copies",
+    "output": {
+      "properties": {
+        "replaced": {
+          "description": "The copies replaced with my modules' values.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "replaced"
+      ],
+      "title": "Synced",
+      "type": "object"
+    },
+    "summary": "Bring this project's copies of my modules up to date (a project does this itself when it is opened and when a module of mine changes); entries keep their values."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "library",
+    "input": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "value": {
+          "description": "The whole new module (format drifting.module)."
+        }
+      },
+      "required": [
+        "id",
+        "value"
+      ],
+      "title": "UpdateIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "custom_module.update",
+    "output": {
+      "description": "One of my modules, as lists show it.",
+      "properties": {
+        "author": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "blocks": {
+          "description": "Blocks, nested ones included.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "created_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "description": "`own` (made here) or `file` (imported from a `.driftingmodule`).",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "origin",
+        "blocks"
+      ],
+      "title": "ModuleSummary",
+      "type": "object"
+    },
+    "summary": "Replace one of my modules with a new value, whole; every project using it gets the new one (entries keep their values)."
+  },
+  {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "IdIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "custom_module.uses",
+    "output": {
+      "$defs": {
+        "ModuleUse": {
+          "description": "A project that uses one of my modules.",
+          "properties": {
+            "book": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "book",
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "items": {
+        "$ref": "#/$defs/ModuleUse"
+      },
+      "title": "Array_of_ModuleUse",
+      "type": "array"
+    },
+    "summary": "The projects (not in Recently Deleted, not a template's working copy) whose entry templates use one of my modules."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
     "concurrency": "book",
     "input": {
       "properties": {
+        "auto_link": {
+          "default": null,
+          "description": "The new entry's own 「自动链接」; when omitted, on only if its template\nis linkable and the level it comes to live in has new entries start\nlinked (`kernel-v5.md` §16).",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "bodies": {
           "additionalProperties": {
             "type": "string"
@@ -5045,6 +6065,11 @@ expression: json
           "description": "This entry's own arrangement of a media module (`featured`, `grid`\nor `list`): `module_id -> arrangement`; a module not listed uses its\ntemplate's (`module.read` gives the effective one).",
           "type": "object"
         },
+        "auto_link": {
+          "default": false,
+          "description": "The entry's own 「自动链接」 (`kernel-v5.md` §16): whether its title\nand aliases link by themselves, and whether the automatic links to it\nshow as links (`entry.set_auto_link`).",
+          "type": "boolean"
+        },
         "below": {
           "anyOf": [
             {
@@ -5190,6 +6215,7 @@ expression: json
         "mark",
         "template",
         "level",
+        "auto_link",
         "overrides",
         "fields",
         "kv",
@@ -5516,6 +6542,11 @@ expression: json
           "description": "This entry's own arrangement of a media module (`featured`, `grid`\nor `list`): `module_id -> arrangement`; a module not listed uses its\ntemplate's (`module.read` gives the effective one).",
           "type": "object"
         },
+        "auto_link": {
+          "default": false,
+          "description": "The entry's own 「自动链接」 (`kernel-v5.md` §16): whether its title\nand aliases link by themselves, and whether the automatic links to it\nshow as links (`entry.set_auto_link`).",
+          "type": "boolean"
+        },
         "below": {
           "anyOf": [
             {
@@ -5661,6 +6692,7 @@ expression: json
         "mark",
         "template",
         "level",
+        "auto_link",
         "overrides",
         "fields",
         "kv",
@@ -5771,6 +6803,11 @@ expression: json
               },
               "description": "This entry's own arrangement of a media module (`featured`, `grid`\nor `list`): `module_id -> arrangement`; a module not listed uses its\ntemplate's (`module.read` gives the effective one).",
               "type": "object"
+            },
+            "auto_link": {
+              "default": false,
+              "description": "The entry's own 「自动链接」 (`kernel-v5.md` §16): whether its title\nand aliases link by themselves, and whether the automatic links to it\nshow as links (`entry.set_auto_link`).",
+              "type": "boolean"
             },
             "below": {
               "anyOf": [
@@ -5917,6 +6954,7 @@ expression: json
             "mark",
             "template",
             "level",
+            "auto_link",
             "overrides",
             "fields",
             "kv",
@@ -6176,6 +7214,165 @@ expression: json
     "summary": "Find entries, or list the entries living under one in manuscript order; with below, each listed entry whose switch is on carries its resolved settings, children and members."
   },
   {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "entry": {
+          "description": "The entry linked to.",
+          "type": "string"
+        },
+        "from": {
+          "default": 0,
+          "description": "The first paragraph to return (0-based), from a previous page's `next`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "description": "At most this many paragraphs (default 20, at most 50).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "trashed": {
+          "default": false,
+          "description": "Also list paragraphs of entries in Recently Deleted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "book",
+        "entry"
+      ],
+      "title": "MentionsIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "entry.mentions",
+    "output": {
+      "$defs": {
+        "Mention": {
+          "description": "One paragraph that links to the entry.",
+          "properties": {
+            "block_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "doc": {
+              "description": "The prose document (`body:<entry>/<module>`).",
+              "type": "string"
+            },
+            "entry": {
+              "description": "The entry whose prose it is.",
+              "type": "string"
+            },
+            "links": {
+              "description": "Separate links to the entry in the paragraph.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "module": {
+              "type": "string"
+            },
+            "module_name": {
+              "description": "The module's name in the entry's template (absent for a module the\ntemplate no longer has).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paragraph": {
+              "description": "The paragraph (0-based, as prose.read numbers them); absent when\nthe index cannot place it.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "snippet": {
+              "description": "The paragraph's text around the entry's name (from its start when\nthe linked text is not one of the entry's names).",
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "trashed": {
+              "description": "The entry the prose belongs to is in Recently Deleted.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "entry",
+            "title",
+            "module",
+            "doc",
+            "links",
+            "snippet"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "entry": {
+          "description": "The entry linked to and its title.",
+          "type": "string"
+        },
+        "links": {
+          "description": "Links in all (a paragraph can hold several).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mentions": {
+          "items": {
+            "$ref": "#/$defs/Mention"
+          },
+          "type": "array"
+        },
+        "next": {
+          "description": "The `from` of the next page; absent on the last page.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "total": {
+          "description": "Paragraphs in all (every page).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "entry",
+        "title",
+        "total",
+        "links",
+        "mentions"
+      ],
+      "title": "MentionsOut",
+      "type": "object"
+    },
+    "summary": "List the paragraphs of the book's prose that link to an entry (its name or an alias linked automatically, counted while the entry's own automatic linking and the author's setting are on, or a link the author picked with @, always counted), in manuscript order, each with the entry and module it is in, its document, paragraph number and block ID, how many links to the entry it holds and the text around the entry's name. `total` counts the paragraphs, `links` the links. At most `limit` paragraphs (default 20, at most 50) from `from`; `next` is the `from` of the next page. Paragraphs in entries in Recently Deleted only with `trashed: true`. Text that names the entry without a link is found with entry.search."
+  },
+  {
     "access": "write",
     "book_version": 5,
     "concurrency": "book",
@@ -6250,6 +7447,58 @@ expression: json
       "type": "object"
     },
     "kind": "command",
+    "name": "entry.purge",
+    "output": {
+      "properties": {
+        "docs": {
+          "description": "Their stored body documents deleted.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "id": {
+          "type": "string"
+        },
+        "purged": {
+          "description": "Every entry deleted for good: `id` and what went into Recently\nDeleted with it, in the order the book had them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "purged",
+        "docs"
+      ],
+      "title": "EntryPurged",
+      "type": "object"
+    },
+    "summary": "Delete an entry in Recently Deleted for good, with the entries that went in with it: their bodies, checkpoints, memberships, placements, relation memberships and canvas coordinates. An entry below it that went in on its own moves up to where it lived. Refused for an entry not in Recently Deleted. Cannot be undone."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "description": "One entity of a book.",
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "book",
+        "id"
+      ],
+      "title": "EntityIn",
+      "type": "object"
+    },
+    "kind": "command",
     "name": "entry.restore",
     "output": {
       "description": "The entity a command changed.",
@@ -6265,6 +7514,292 @@ expression: json
       "type": "object"
     },
     "summary": "Restore an entry and what lives under it from trash; if its stored residence can no longer hold entries, relocate it to the nearest live level ancestor or the root."
+  },
+  {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "from": {
+          "default": 0,
+          "description": "The first hit to return (0-based), from a previous page's `next`.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "limit": {
+          "description": "At most this many hits (default 20, at most 50).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "A word or phrase, matched as written (case-insensitive), not split\ninto words.",
+          "type": "string"
+        },
+        "trashed": {
+          "default": false,
+          "description": "Also search entries in Recently Deleted.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "book",
+        "query"
+      ],
+      "title": "SearchIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "entry.search",
+    "output": {
+      "$defs": {
+        "FoundIn": {
+          "description": "What part of an entry a hit is in.",
+          "oneOf": [
+            {
+              "const": "title",
+              "description": "The entry's title.",
+              "type": "string"
+            },
+            {
+              "const": "field",
+              "description": "A field of a fields module.",
+              "type": "string"
+            },
+            {
+              "const": "row",
+              "description": "A row of a key/value module (its key and value).",
+              "type": "string"
+            },
+            {
+              "const": "patch",
+              "description": "A record of a patches module (its title and text).",
+              "type": "string"
+            },
+            {
+              "const": "plot",
+              "description": "A row or column label or a cell of a plot module.",
+              "type": "string"
+            },
+            {
+              "const": "prose",
+              "description": "A paragraph of a prose module.",
+              "type": "string"
+            }
+          ]
+        },
+        "SearchHit": {
+          "description": "One place the query was found.",
+          "properties": {
+            "block_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "doc": {
+              "description": "A prose hit's document (`body:<entry>/<module>`).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "entry": {
+              "type": "string"
+            },
+            "field": {
+              "description": "A field hit's field id.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "field_name": {
+              "description": "A field hit's field name in the template.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "in": {
+              "$ref": "#/$defs/FoundIn"
+            },
+            "module": {
+              "description": "The module the text is in; absent for a hit in the title.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "module_name": {
+              "description": "The module's name in the entry's template (absent for a module the\ntemplate no longer has).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "paragraph": {
+              "description": "A prose hit's paragraph (0-based, as prose.read numbers them).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "snippet": {
+              "description": "The match with the text around it.",
+              "type": "string"
+            },
+            "title": {
+              "description": "The entry's title.",
+              "type": "string"
+            },
+            "trashed": {
+              "description": "The entry is in Recently Deleted.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "entry",
+            "title",
+            "in",
+            "snippet"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "hits": {
+          "items": {
+            "$ref": "#/$defs/SearchHit"
+          },
+          "type": "array"
+        },
+        "next": {
+          "description": "The `from` of the next page; absent on the last page.",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "hits"
+      ],
+      "title": "SearchOut",
+      "type": "object"
+    },
+    "summary": "Search the book's entries for a word or phrase, matched as written (case-insensitive, not split into words): titles, field values, key/value rows, patches, plot cells and prose, not templates or comments. Hits come in manuscript order, each with its entry, its module and the text around the match; a prose hit (one per paragraph) also gives its document, paragraph number and block ID. At most `limit` hits (default 20, at most 50) from `from`; `next` is the `from` of the next page. Entries in Recently Deleted only with `trashed: true`. A hit is not a read of the prose."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "properties": {
+        "auto_link": {
+          "description": "The entry's own 「自动链接」.",
+          "type": "boolean"
+        },
+        "book": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "book",
+        "id",
+        "auto_link"
+      ],
+      "title": "SetAutoLinkIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "entry.set_auto_link",
+    "output": {
+      "properties": {
+        "auto_link": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "auto_link"
+      ],
+      "title": "SetAutoLinkOut",
+      "type": "object"
+    },
+    "summary": "Turn an entry's own automatic linking (「自动链接」) on or off: whether its title and aliases link by themselves in the book's text, and whether the automatic links already pointing at it show as links. Turned off, those links read as plain text and their data stays; turned on, they show again and its names already written get linked in the background. Links picked with @ show either way. Refused when, turned on, one of its names is already another linked entry's."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "properties": {
+        "auto_link": {
+          "description": "The level's 「自动链接」.",
+          "type": "boolean"
+        },
+        "book": {
+          "type": "string"
+        },
+        "id": {
+          "description": "A live entry whose level switch is on.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "book",
+        "id",
+        "auto_link"
+      ],
+      "title": "SetBelowAutoLinkIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "entry.set_below_auto_link",
+    "output": {
+      "properties": {
+        "auto_link": {
+          "type": "boolean"
+        },
+        "changed": {
+          "description": "The entries living below whose own switch this changed.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "auto_link",
+        "changed"
+      ],
+      "title": "SetBelowAutoLinkOut",
+      "type": "object"
+    },
+    "summary": "Turn a level's automatic linking (「自动链接」) on or off: entries made to live in it from now on start with their own switch that way, and every entry living below it now (however deep, not those in Recently Deleted, not containers whose template does not follow its level) gets its own switch set the same, in one step one undo takes back; turned on, their names already written get linked in the background. Each entry can be changed on its own afterwards. Refused when a name would then belong to two linked entries."
   },
   {
     "access": "write",
@@ -7339,6 +8874,13 @@ expression: json
               },
               "type": "array"
             },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "portrait_field": {
               "default": null,
               "description": "For `fields` modules: which field id supplies the portrait `AssetId`.",
@@ -8094,6 +9636,13 @@ expression: json
               },
               "type": "array"
             },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "portrait_field": {
               "default": null,
               "description": "For `fields` modules: which field id supplies the portrait `AssetId`.",
@@ -8598,6 +10147,13 @@ expression: json
               },
               "type": "array"
             },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "portrait_field": {
               "default": null,
               "description": "For `fields` modules: which field id supplies the portrait `AssetId`.",
@@ -8966,6 +10522,13 @@ expression: json
                 "$ref": "#/$defs/KvEntry"
               },
               "type": "array"
+            },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "portrait_field": {
               "default": null,
@@ -10439,6 +12002,102 @@ expression: json
     "book_version": 5,
     "concurrency": "book",
     "input": {
+      "$defs": {
+        "ItemStep": {
+          "description": "One step down to the scope a write goes to: an item of a list.",
+          "properties": {
+            "item": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "list": {
+              "description": "The list block.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "list",
+            "item"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "A list, in the scope `path` leads to.",
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "index": {
+          "description": "Where the new item goes (left out: last).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "list": {
+          "description": "The list block.",
+          "type": "string"
+        },
+        "module": {
+          "description": "The template module (of kind `custom`).",
+          "type": "string"
+        },
+        "path": {
+          "default": [],
+          "description": "The items down to the list's scope (empty: the entry's own).",
+          "items": {
+            "$ref": "#/$defs/ItemStep"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "book",
+        "entry",
+        "module",
+        "list"
+      ],
+      "title": "AddItemIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "module.add_custom_item",
+    "output": {
+      "description": "A new item.",
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "index": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "item": {
+          "description": "The new item's id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry",
+        "item",
+        "index"
+      ],
+      "title": "ItemAdded",
+      "type": "object"
+    },
+    "summary": "Add an item to a list in an entry's custom module (at `index`, or last); returns the new item's id."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
       "properties": {
         "book": {
           "type": "string"
@@ -10847,6 +12506,13 @@ expression: json
               },
               "type": "array"
             },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "portrait_field": {
               "default": null,
               "description": "For `fields` modules: which field id supplies the portrait `AssetId`.",
@@ -10996,6 +12662,93 @@ expression: json
       "type": "array"
     },
     "summary": "List an entry's current and retained modules and their registered prose documents."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "$defs": {
+        "ItemStep": {
+          "description": "One step down to the scope a write goes to: an item of a list.",
+          "properties": {
+            "item": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "list": {
+              "description": "The list block.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "list",
+            "item"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "A list, in the scope `path` leads to.",
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "list": {
+          "description": "The list block.",
+          "type": "string"
+        },
+        "module": {
+          "description": "The template module (of kind `custom`).",
+          "type": "string"
+        },
+        "path": {
+          "default": [],
+          "description": "The items down to the list's scope (empty: the entry's own).",
+          "items": {
+            "$ref": "#/$defs/ItemStep"
+          },
+          "type": "array"
+        },
+        "to": {
+          "description": "Its place among the list's items afterwards (0 is first).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "book",
+        "entry",
+        "module",
+        "list",
+        "item",
+        "to"
+      ],
+      "title": "MoveItemIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "module.move_custom_item",
+    "output": {
+      "description": "The entity a command changed.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Done",
+      "type": "object"
+    },
+    "summary": "Move an item of a list in an entry's custom module to another place; its values move with it."
   },
   {
     "access": "write",
@@ -11477,6 +13230,11 @@ expression: json
               "description": "This entry's own arrangement of a media module (`featured`, `grid`\nor `list`): `module_id -> arrangement`; a module not listed uses its\ntemplate's (`module.read` gives the effective one).",
               "type": "object"
             },
+            "auto_link": {
+              "default": false,
+              "description": "The entry's own 「自动链接」 (`kernel-v5.md` §16): whether its title\nand aliases link by themselves, and whether the automatic links to it\nshow as links (`entry.set_auto_link`).",
+              "type": "boolean"
+            },
             "below": {
               "anyOf": [
                 {
@@ -11622,6 +13380,7 @@ expression: json
             "mark",
             "template",
             "level",
+            "auto_link",
             "overrides",
             "fields",
             "kv",
@@ -12019,6 +13778,13 @@ expression: json
               },
               "type": "array"
             },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "portrait_field": {
               "default": null,
               "description": "For `fields` modules: which field id supplies the portrait `AssetId`.",
@@ -12373,6 +14139,114 @@ expression: json
     "book_version": 5,
     "concurrency": "shared",
     "input": {
+      "description": "An entry's custom module.",
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "module": {
+          "description": "The template module (of kind `custom`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "book",
+        "entry",
+        "module"
+      ],
+      "title": "CustomIn",
+      "type": "object"
+    },
+    "kind": "query",
+    "name": "module.read_custom",
+    "output": {
+      "$defs": {
+        "CopyInfo": {
+          "description": "A book's copy of a module, as a reader needs it.",
+          "properties": {
+            "broken": {
+              "description": "This build's validator refuses the copy (§16 item 6): it is drawn as\nan empty placeholder with its name; the values stay.",
+              "type": "boolean"
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "follows": {
+              "description": "My modules have this id: the copy follows them (§7).",
+              "type": "boolean"
+            },
+            "id": {
+              "type": "string"
+            },
+            "name": {
+              "description": "The module's name (for a broken copy: what its JSON still says).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "source": {
+              "description": "`library` or `template`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "source",
+            "follows",
+            "broken"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "`module.read_custom`.",
+      "properties": {
+        "copy": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CopyInfo"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`None`: the template names a module the book has no copy of."
+        },
+        "module": {
+          "description": "The template module.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "description": "The copy's module, when it can be read."
+        },
+        "values": {
+          "description": "What the copy can read of the entry's values, by block id (a list as\nits items, each with its id). A value its block cannot read now is\nleft out, and stays stored."
+        }
+      },
+      "required": [
+        "module",
+        "name",
+        "values"
+      ],
+      "title": "CustomData",
+      "type": "object"
+    },
+    "summary": "Read an entry's custom module: the book's copy of the module (or that it is broken), and the values the copy can read, by block id."
+  },
+  {
+    "access": "read",
+    "book_version": 5,
+    "concurrency": "shared",
+    "input": {
       "properties": {
         "book": {
           "type": "string"
@@ -12441,6 +14315,13 @@ expression: json
               "minimum": 0,
               "type": "integer"
             },
+            "markdown": {
+              "description": "Rich Markdown rendering of the paragraph when it contains inline marks\n(bold/italic/code/strike/links), block formatting (quote/callout/code block),\nor embeds; omitted for plain text paragraphs to save tokens.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "text": {
               "type": "string"
             }
@@ -12480,6 +14361,86 @@ expression: json
       "type": "object"
     },
     "summary": "Read an entry's or a template's prose module with block IDs and version."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "$defs": {
+        "ItemStep": {
+          "description": "One step down to the scope a write goes to: an item of a list.",
+          "properties": {
+            "item": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "list": {
+              "description": "The list block.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "list",
+            "item"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "A list, in the scope `path` leads to.",
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "item": {
+          "type": "string"
+        },
+        "list": {
+          "description": "The list block.",
+          "type": "string"
+        },
+        "module": {
+          "description": "The template module (of kind `custom`).",
+          "type": "string"
+        },
+        "path": {
+          "default": [],
+          "description": "The items down to the list's scope (empty: the entry's own).",
+          "items": {
+            "$ref": "#/$defs/ItemStep"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "book",
+        "entry",
+        "module",
+        "list",
+        "item"
+      ],
+      "title": "ItemIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "module.remove_custom_item",
+    "output": {
+      "description": "The entity a command changed.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Done",
+      "type": "object"
+    },
+    "summary": "Remove an item, with what it keeps, from a list in an entry's custom module."
   },
   {
     "access": "write",
@@ -12738,6 +14699,110 @@ expression: json
       "type": "object"
     },
     "summary": "Choose how this entry lays out the files of its media module (`featured`, `grid` or `list`), or go back to its template's (`null`); the template is not changed."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "$defs": {
+        "InputValue": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "format": "double",
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "A value given to write one block (`null` clears it)."
+        },
+        "ItemStep": {
+          "description": "One step down to the scope a write goes to: an item of a list.",
+          "properties": {
+            "item": {
+              "description": "The item's id.",
+              "type": "string"
+            },
+            "list": {
+              "description": "The list block.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "list",
+            "item"
+          ],
+          "type": "object"
+        }
+      },
+      "description": "An entry's custom module.",
+      "properties": {
+        "block": {
+          "type": "string"
+        },
+        "book": {
+          "type": "string"
+        },
+        "entry": {
+          "type": "string"
+        },
+        "module": {
+          "description": "The template module (of kind `custom`).",
+          "type": "string"
+        },
+        "path": {
+          "default": [],
+          "description": "The items down to the block's scope, one per list from the entry\ndown (empty for a block the entry keeps directly).",
+          "items": {
+            "$ref": "#/$defs/ItemStep"
+          },
+          "type": "array"
+        },
+        "value": {
+          "$ref": "#/$defs/InputValue",
+          "description": "The value (`null` clears it): text for text, long_text, date, select\nand image (an asset id); a number; true or false for a toggle; a list\nof texts for multi_select and entry (entry ids)."
+        }
+      },
+      "required": [
+        "book",
+        "entry",
+        "module",
+        "block",
+        "value"
+      ],
+      "title": "SetValueIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "module.set_custom_value",
+    "output": {
+      "description": "The entity a command changed.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Done",
+      "type": "object"
+    },
+    "summary": "Set or clear one block's value in an entry's custom module, checked against the block's kind; a block in a list is reached through its items (`path`)."
   },
   {
     "access": "write",
@@ -13491,6 +15556,13 @@ expression: json
               },
               "type": "array"
             },
+            "module": {
+              "description": "For `custom` modules: the module it draws (a module of mine, or one\nthe book already has a copy of; `custom-modules.md` §7).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "portrait_field": {
               "default": null,
               "description": "For `fields` modules: which field id supplies the portrait `AssetId`.",
@@ -13883,6 +15955,13 @@ expression: json
         "ProjectTab": {
           "description": "A left-sidebar tab. It has no name of its own: it is called what it\nmounts (an entry's title, 「成书」, 「全部」 for the root; an old Tab on a\nview, the view's name).\nAn old `name` in a template's tab is ignored.",
           "properties": {
+            "gone_title": {
+              "description": "What it is called once the entry it mounts was deleted for good\n(`entry.purge`, `TAB-KEEPS-GONE-NAME`); read only while that entry is\nnot in the book.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -14707,6 +16786,13 @@ expression: json
         "ProjectTab": {
           "description": "A left-sidebar tab. It has no name of its own: it is called what it\nmounts (an entry's title, 「成书」, 「全部」 for the root; an old Tab on a\nview, the view's name).\nAn old `name` in a template's tab is ignored.",
           "properties": {
+            "gone_title": {
+              "description": "What it is called once the entry it mounts was deleted for good\n(`entry.purge`, `TAB-KEEPS-GONE-NAME`); read only while that entry is\nnot in the book.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
               "type": "string"
             },
@@ -15944,7 +18030,7 @@ expression: json
             },
             "target": {
               "$ref": "#/$defs/Target",
-              "description": "A canonical entry. This inverse represents bare links;\nricher existing marks must use the versioned prose edit protocol."
+              "description": "A canonical entry or asset-library file. Refused where a link to it\nthere carries a module, blocks or unknown data."
             }
           },
           "required": [
@@ -16011,7 +18097,7 @@ expression: json
       "title": "LinksChanged",
       "type": "object"
     },
-    "summary": "Link anchored ranges of prose documents to entities (anchors, not positions: the undo of automatic links that were taken off)."
+    "summary": "Link anchored ranges of prose documents to entities (anchors, not positions). Links to entries count as the author's own: shown even where automatic linking is off."
   },
   {
     "access": "read",
@@ -16088,6 +18174,13 @@ expression: json
               "format": "uint32",
               "minimum": 0,
               "type": "integer"
+            },
+            "markdown": {
+              "description": "Rich Markdown rendering of the paragraph when it contains inline marks\n(bold/italic/code/strike/links), block formatting (quote/callout/code block),\nor embeds; omitted for plain text paragraphs to save tokens.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "text": {
               "type": "string"
@@ -16232,6 +18325,113 @@ expression: json
     "summary": "Restore a prose document to an earlier version, as a new change (history stays)."
   },
   {
+    "access": "write",
+    "concurrency": "book",
+    "input": {
+      "$defs": {
+        "AnchorBytes": {
+          "description": "A comment's anchor as stored: the two Loro cursors dr-doc writes\n(`Cursor::encode()`, the start on the first anchored character, the end\non the last), each in base64 (standard alphabet, padded). The editor\nmoves these bytes between the book and the prose document unchanged.",
+          "properties": {
+            "end": {
+              "type": "string"
+            },
+            "start": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "start",
+            "end"
+          ],
+          "type": "object"
+        },
+        "LinkSpan": {
+          "description": "One run of a target's link on an anchored span: what the recorded write\nleft there and what to put back.",
+          "properties": {
+            "anchor": {
+              "$ref": "#/$defs/AnchorBytes",
+              "description": "The span, as an anchor (two cursors), so typing since moves nothing."
+            },
+            "expected": {
+              "default": null,
+              "description": "The link's stored value there as the recorded write left it (`null`:\nno link)."
+            },
+            "value": {
+              "default": null,
+              "description": "The stored value to put back (`null`: no link)."
+            }
+          },
+          "required": [
+            "anchor"
+          ],
+          "type": "object"
+        },
+        "LinkValues": {
+          "description": "One target's link on spans of one document.",
+          "properties": {
+            "doc": {
+              "type": "string"
+            },
+            "spans": {
+              "items": {
+                "$ref": "#/$defs/LinkSpan"
+              },
+              "type": "array"
+            },
+            "target": {
+              "description": "The target's id (an entry's or a file's): the link is the text's\nmark `entity:<target>`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "doc",
+            "target",
+            "spans"
+          ],
+          "type": "object"
+        }
+      },
+      "properties": {
+        "links": {
+          "items": {
+            "$ref": "#/$defs/LinkValues"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "links"
+      ],
+      "title": "LinkValuesIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "prose.restore_links",
+    "output": {
+      "properties": {
+        "docs": {
+          "description": "Documents written.",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ranges": {
+          "description": "Ranges whose link changed (an anchor whose text is gone counts for\nnothing).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ranges",
+        "docs"
+      ],
+      "title": "LinksChanged",
+      "type": "object"
+    },
+    "summary": "Undo or redo a change of entity links on anchored spans of prose documents: on each span put back `value` while the link there still reads `expected` (a span already reading `value` is left alone). A link changed otherwise since refuses the whole call before anything is written."
+  },
+  {
     "access": "read",
     "concurrency": "shared",
     "input": {
@@ -16356,7 +18556,7 @@ expression: json
             },
             "target": {
               "$ref": "#/$defs/Target",
-              "description": "A canonical entry. This inverse represents bare links;\nricher existing marks must use the versioned prose edit protocol."
+              "description": "A canonical entry or asset-library file. Refused where a link to it\nthere carries a module, blocks or unknown data."
             }
           },
           "required": [
@@ -16423,7 +18623,7 @@ expression: json
       "title": "LinksChanged",
       "type": "object"
     },
-    "summary": "Take links to entities off anchored ranges of prose documents (anchors, not positions: the undo of automatic links)."
+    "summary": "Take links to entities off anchored ranges of prose documents (anchors, not positions)."
   },
   {
     "access": "read",
@@ -16627,6 +18827,75 @@ expression: json
     "concurrency": "book",
     "input": {
       "$defs": {
+        "RelationDirection": {
+          "description": "A relation's direction applies to all its rows. Switching it never moves a member.",
+          "enum": [
+            "directed",
+            "symmetric"
+          ],
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "book": {
+          "type": "string"
+        },
+        "expected_direction": {
+          "$ref": "#/$defs/RelationDirection",
+          "description": "Refuse a draft whose left/right meaning changed since it was shown."
+        },
+        "left": {
+          "description": "Duplicate IDs are treated as one member; no missing or trashed entry\nis silently dropped from either side.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "relation_type": {
+          "description": "The displayed (canonical) relation ID when the draft was submitted.",
+          "type": "string"
+        },
+        "right": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "book",
+        "relation_type",
+        "expected_direction",
+        "left",
+        "right"
+      ],
+      "title": "GroupIn",
+      "type": "object"
+    },
+    "kind": "command",
+    "name": "relation_row.create_group",
+    "output": {
+      "description": "The entity a command changed.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "Done",
+      "type": "object"
+    },
+    "summary": "Create one exact relation row from two nonempty disjoint live-entry sets, in one undo step. Refuse stale direction or any pair already in another row."
+  },
+  {
+    "access": "write",
+    "book_version": 5,
+    "concurrency": "book",
+    "input": {
+      "$defs": {
         "Definition": {
           "additionalProperties": false,
           "properties": {
@@ -16658,6 +18927,10 @@ expression: json
             },
             "entry": {
               "type": "string"
+            },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
             },
             "start": {
               "format": "uint",
@@ -16875,6 +19148,10 @@ expression: json
             "entry": {
               "type": "string"
             },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
+            },
             "start": {
               "format": "uint",
               "minimum": 0,
@@ -17045,6 +19322,10 @@ expression: json
             },
             "entry": {
               "type": "string"
+            },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
             },
             "start": {
               "format": "uint",
@@ -17239,6 +19520,10 @@ expression: json
             },
             "entry": {
               "type": "string"
+            },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
             },
             "start": {
               "format": "uint",
@@ -17552,6 +19837,10 @@ expression: json
             },
             "entry": {
               "type": "string"
+            },
+            "manual": {
+              "description": "Picked with @: it shows whatever the switches of automatic linking\nsay (`kernel-v5.md` §16). A link without it is automatic: it reads as\nordinary text while its entry's 「自动链接」 is off.",
+              "type": "boolean"
             },
             "start": {
               "format": "uint",

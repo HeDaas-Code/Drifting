@@ -6,9 +6,12 @@
 //!
 //! - **Automatic links** (the setting `editor.auto_entity_links`, on by
 //!   default): half a second after the author stops typing, the paragraphs
-//!   they typed in are matched against every element name and alias and
-//!   every chapter and idea title (verbatim, leftmost-longest, a document
-//!   never links to itself). A name already linked to its target is left
+//!   they typed in are matched against the title and aliases of every entry
+//!   whose own 「自动链接」 is on (`kernel-v5.md` §16; verbatim,
+//!   leftmost-longest, a document never links to itself). A link picked
+//!   with @ is recorded as manual ([`picked_link_value`]) and never touched
+//!   by them ([`protect_v3`]). Whether a link shows is not decided here:
+//!   [`crate::links::DriftingExtension::show`]. A name already linked to its target is left
 //!   alone; a name partly linked to it is linked whole (a split link heals);
 //!   a shorter name inside it linked to someone else gives way to the
 //!   longer one. The links are part of the typing's undo step: one ⌘Z takes
@@ -87,6 +90,70 @@ pub fn compare_names(a: &str, b: &str) -> std::cmp::Ordering {
     }
 }
 
+/// The prose picker puts literal matches ahead of phonetic ones, then
+/// orders the matching names by pinyin.
+fn picker_match(name: &str, initials: &crate::pinyin::Initials, query: &str) -> Option<bool> {
+    let literal = name.to_lowercase().contains(query);
+    (literal || initials.matches(query)).then_some(literal)
+}
+
+fn compare_picker_matches(a: (bool, &str), b: (bool, &str)) -> std::cmp::Ordering {
+    b.0.cmp(&a.0).then_with(|| compare_names(a.1, b.1))
+}
+
+/// Search names for entry pickers that show one row per entry. Their host
+/// controls which entries are eligible; the matching name only ranks the
+/// row, so selecting an alias still inserts the entry's title.
+#[derive(Debug, Default)]
+pub struct EntrySearch {
+    names: HashMap<String, Vec<(String, crate::pinyin::Initials)>>,
+}
+
+impl EntrySearch {
+    pub fn new(
+        entries: impl IntoIterator<Item = (String, String, impl IntoIterator<Item = String>)>,
+    ) -> Self {
+        Self {
+            names: entries
+                .into_iter()
+                .map(|(id, title, aliases)| {
+                    let names = std::iter::once(title)
+                        .chain(aliases)
+                        .map(|name| {
+                            let initials = crate::pinyin::Initials::of(&name);
+                            (name, initials)
+                        })
+                        .collect();
+                    (id, names)
+                })
+                .collect(),
+        }
+    }
+
+    pub fn search<'a>(&self, query: &str, ids: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        let query = query.trim().to_lowercase();
+        let mut hits: Vec<_> = ids
+            .into_iter()
+            .filter_map(|id| {
+                let names = self.names.get(id)?;
+                let best = if query.is_empty() {
+                    (true, names.first()?.0.as_str())
+                } else {
+                    names
+                        .iter()
+                        .filter_map(|(name, initials)| {
+                            Some((picker_match(name, initials, &query)?, name.as_str()))
+                        })
+                        .min_by(|a, b| compare_picker_matches(*a, *b))?
+                };
+                Some((id, best))
+            })
+            .collect();
+        hits.sort_by(|a, b| compare_picker_matches(a.1, b.1));
+        hits.into_iter().map(|(id, _)| id).collect()
+    }
+}
+
 /// Every name a link can point at, compiled.
 #[derive(Clone)]
 pub struct NameIndex {
@@ -149,9 +216,12 @@ impl NameIndex {
         }
     }
 
-    /// The names of `book` (elements, their aliases, chapter and idea
-    /// titles), leaving out document `exclude` (`node:<id>`, …: a document
-    /// never links to itself). Read on the book document's holder thread.
+    /// The names that link by themselves in `book` (the title and aliases of
+    /// every entry whose own 「自动链接」 is on, `kernel-v5.md` §16), leaving
+    /// out document `exclude` (`body:<entry>/<module>`, …: a document never
+    /// links to itself). Read on the book document's holder thread. The @
+    /// picker lists every live entry instead
+    /// (`dr_workspace::Workspace::book_mention_names`).
     pub fn load(ws: &Workspace, book: &str, exclude: &[&str]) -> Result<NameIndex, String> {
         use std::sync::{Mutex, OnceLock};
         type CacheKey = (u64, String);
@@ -241,21 +311,17 @@ impl NameIndex {
             .iter()
             .zip(self.initials.iter())
             .filter_map(|(n, initials)| {
-                let contains = n.name.to_lowercase().contains(&q);
-                (contains || initials.matches(&q)).then(|| {
-                    (
-                        contains,
-                        n.name.clone(),
-                        n.target.clone(),
-                        self.group(&n.target),
-                    )
-                })
+                Some((
+                    picker_match(&n.name, initials, &q)?,
+                    n.name.clone(),
+                    n.target.clone(),
+                    self.group(&n.target),
+                ))
             })
             .collect();
         rows.sort_by(|a, b| {
             a.3.cmp(&b.3)
-                .then_with(|| b.0.cmp(&a.0))
-                .then_with(|| compare_names(&a.1, &b.1))
+                .then_with(|| compare_picker_matches((a.0, &a.1), (b.0, &b.1)))
         });
         rows.truncate(limit);
         rows.into_iter().map(|(_, n, t, g)| (n, t, g)).collect()
@@ -360,13 +426,30 @@ pub fn repairs(
         .collect()
 }
 
-/// The value dr-doc stores on an entity link to `target` (no deep link).
+/// The value dr-doc stores on an automatic entity link to `target` (no deep
+/// link).
 pub fn link_value(target: &LinkTarget) -> LoroValue {
     crate::convert::entity_value(&dr_model::prose::EntityLink {
         target: target.id.clone(),
         kind: target.kind.clone(),
         block: None,
         end_block: None,
+        manual: false,
+    })
+}
+
+/// The value of a link to `target` the author picked with @: a link to an
+/// entry is marked manual ([`dr_model::prose::LINK_MANUAL`]), so it shows
+/// whatever the switches of automatic linking say and automatic linking
+/// leaves it alone ([`protect_v3`], `kernel-v5.md` §16). A file link has no
+/// switch and is stored as before.
+pub fn picked_link_value(target: &LinkTarget) -> LoroValue {
+    crate::convert::entity_value(&dr_model::prose::EntityLink {
+        target: target.id.clone(),
+        kind: target.kind.clone(),
+        block: None,
+        end_block: None,
+        manual: target.kind == EntityKind::Entry,
     })
 }
 
@@ -391,7 +474,9 @@ pub fn apply(doc: &mut ProseDoc, line_ix: usize, edits: &[LinkEdit]) {
 }
 
 /// Automatic matching and repair may only change bare v3 entry marks.
-/// Preserve module/block/material/unknown representations and overlapping runs.
+/// Preserve module/block/material/unknown representations, links picked with
+/// @ (their value carries [`dr_model::prose::LINK_MANUAL`], so it is not
+/// bare) and overlapping runs.
 pub fn protect_v3(line: &Line, edits: Vec<LinkEdit>) -> Vec<LinkEdit> {
     let protected: Vec<_>=line.spans.iter().filter(|s|s.marks.entities().any(|(_,v)| {
         !matches!(v,LoroValue::Map(m) if m.len()==1 && m.get("kind")==Some(&LoroValue::from("entry")))

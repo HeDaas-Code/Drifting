@@ -10,7 +10,7 @@ description = "Drifting's import of a 0.1 library (M10's interface): the folder 
 [features]
 # Offscreen screenshots of the dialogs (`examples/import-capture.rs`),
 # through GPUI's headless test platform.
-capture = ["dep:anyhow", "dep:gpui_platform", "gpui_platform/test-support", "dep:color_quant", "dep:png"]
+capture = ["dep:anyhow", "dep:gpui_platform", "gpui_platform/runtime_shaders", "gpui_platform/test-support", "dep:color_quant", "dep:png"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
@@ -23,7 +23,9 @@ dr-model.workspace = true
 dr-platform.workspace = true
 dr-store.workspace = true
 dr-shell.workspace = true
+dr-sync.workspace = true
 dr-ui.workspace = true
+dr-view-account.workspace = true
 dr-view-shelf.workspace = true
 dr-workspace.workspace = true
 futures.workspace = true
@@ -36,6 +38,8 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+# Each book's working memory, read back after the import.
+dr-agent.workspace = true
 dr-doc.workspace = true
 dr-testkit.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

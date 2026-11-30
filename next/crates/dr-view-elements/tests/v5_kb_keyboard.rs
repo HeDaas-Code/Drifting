@@ -17,8 +17,8 @@ use dr_ui::components::CardKeys;
 use dr_view_elements::panel::v3::LevelDisplay;
 use dr_workspace::{Actor, Workspace};
 use gpui::{
-    App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point, TestAppContext,
-    VisualTestContext, point, px, size,
+    App, Entity, Focusable, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point,
+    TestAppContext, VisualTestContext, point, px, size,
 };
 use serde_json::{Value, json};
 
@@ -161,6 +161,8 @@ fn wait_until(
     }
 }
 
+/// Presses `strokes` one by one. `secondary-` is the platform's primary
+/// modifier, as the keymap binds it: ⌘ on macOS, Ctrl elsewhere.
 fn keys(cx: &mut VisualTestContext, strokes: &str) {
     for stroke in strokes.split(' ') {
         cx.simulate_keystrokes(stroke);
@@ -411,10 +413,18 @@ fn cmd_shift_l_goes_in_on_the_page_in_front_and_three_ways_back(cx: &mut TestApp
 
 /// It lands on the row of the page in front; folded away, on the nearest
 /// row shown above it; not in the Tab (or nothing in front), on the first.
+/// A board's Tab is drawn as the list tree while the column is not filled
+/// (UP, P10), so the keyboard walks it; islands walk no tree, so it stops
+/// on the Tab row.
 #[gpui::test]
 fn the_keyboard_lands_on_the_page_in_front_or_nearest_or_first(cx: &mut TestAppContext) {
     let (_dir, lib, book) = seed();
     let ids = ids(&lib, &book);
+    call(
+        &lib,
+        "entry.update",
+        json!({"book": book, "id": ids.storylines, "overrides": {"display": "island"}}),
+    );
     let (ws, cx) = open(cx, &lib, &book);
     tab(&ws, cx, Some(&ids.manuscript));
     let ch3 = ids.ch[2].clone();
@@ -432,10 +442,20 @@ fn the_keyboard_lands_on_the_page_in_front_or_nearest_or_first(cx: &mut TestAppC
         "not in this Tab: the first row"
     );
     keys(cx, "escape");
-    // A board's Tab (构想) walks no tree: the keyboard stops on the Tab row.
+    // A board's Tab (构想) shows its list tree here: the keyboard walks it.
     tab(&ws, cx, Some(&ids.ideas));
     keys(cx, "secondary-shift-l");
-    assert!(tabs_have_keys(&ws, cx), "a board: the Tab row");
+    let first_idea = tree(&ws, cx).read_with(cx, |t, _| t.stops()[0].id.clone());
+    assert!(
+        in_tree(&ws, cx, &first_idea),
+        "a board, not filled: its list's first row, not {:?}",
+        kb(&ws, cx)
+    );
+    keys(cx, "escape");
+    // Islands (故事线 here) walk no tree: the keyboard stops on the Tab row.
+    tab(&ws, cx, Some(&ids.storylines));
+    keys(cx, "secondary-shift-l");
+    assert!(tabs_have_keys(&ws, cx), "islands: the Tab row");
     keys(cx, "escape");
     assert!(editor_has_keys(&ws, cx, &ch3));
     ws.update(cx, |w, cx| {
@@ -505,6 +525,75 @@ fn a_closed_column_opens_a_filled_one_ignores_and_the_key_rebinds(cx: &mut TestA
     assert!(in_tree(&ws, cx, &ch1), "the new keys go in");
     keys(cx, "secondary-alt-k");
     assert!(editor_has_keys(&ws, cx, &ch1), "and back");
+}
+
+/// A drag on the filled column's board gives the board the keyboard. That
+/// board is drawn only while the column fills: leaving the fill by its full
+/// moon gives the page the keyboard back, as closing the column or Settings
+/// does (F6, `Workspace::refocus`), so the workspace's commands answer
+/// again. It stayed on the board no longer drawn, and ToggleRightSidebar
+/// (its shortcut, its menu item) did nothing (k4-g2-review-drag, real
+/// window, 2026-11-18).
+#[gpui::test]
+fn leaving_a_filled_column_gives_the_page_back_the_keyboard(cx: &mut TestAppContext) {
+    use dr_shell::workspace::{FillPlace, Side};
+    let (_dir, lib, book) = seed();
+    let ids = ids(&lib, &book);
+    let card =
+        Book::load(&lib, &book).unwrap().v3().unwrap().levels[&ids.ideas].children[0].clone();
+    let (ws, cx) = open(cx, &lib, &book);
+    let ch1 = ids.ch[0].clone();
+    open_page(&ws, cx, &ch1);
+    tab(&ws, cx, Some(&ids.ideas));
+    let sb = sidebar(&ws, cx);
+    ws.update_in(cx, |w, window, cx| {
+        w.click_full_moon(Side::Left, window, cx)
+    });
+    wait(&ws, cx, "the column filled", |w, _| {
+        w.is_filled(FillPlace::Left)
+    });
+    sb.update(cx, |s, cx| {
+        s.choose_fill_layout(dr_shell::v3::tab_fill::FillLayout::Board, cx)
+    });
+    let name: &'static str = Box::leak(format!("g2-tile-name-{card}").into_boxed_str());
+    wait_until(cx, "the filled board", |cx| painted(cx, name.to_owned()));
+
+    // A card dragged across the board, as the hand would.
+    let from = cx.debug_bounds(name).unwrap().center();
+    let to = from + point(px(40.0), px(24.0));
+    cx.simulate_mouse_move(from, None, Modifiers::none());
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        from + point(px(8.0), px(0.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    pump(cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    pump(cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    pump(cx);
+    assert!(
+        cx.update(|window, cx| sb.read(cx).fill_has_keyboard(window, cx)),
+        "the drag gave the filled board the keyboard"
+    );
+    assert!(!editor_has_keys(&ws, cx, &ch1));
+
+    ws.update_in(cx, |w, window, cx| {
+        w.click_full_moon(Side::Left, window, cx)
+    });
+    wait(&ws, cx, "the column open, not filled", |w, _| {
+        w.left.open && !w.is_filled(FillPlace::Left)
+    });
+    assert!(
+        editor_has_keys(&ws, cx, &ch1),
+        "the page has the keyboard back, where it was"
+    );
+    assert!(cx.update(|window, cx| ws.read(cx).focus_handle().contains_focused(window, cx)));
+
+    assert!(!ws.read_with(cx, |w, _| w.right.open));
+    cx.dispatch_action(dr_shell::actions::ToggleRightSidebar);
+    wait(&ws, cx, "the right column open", |w, _| w.right.open);
 }
 
 /// ↑↓ go row by row and stop at either end; → unfolds, then goes to the
@@ -818,7 +907,7 @@ fn list_row(ws: &Entity<Shell>, cx: &mut VisualTestContext, key: &str) -> usize 
 /// hairline and stop at either end; the pointer moving onto a row takes the
 /// keyboard there, one row lit at a time; Esc and Space close it, back on
 /// the row; Enter on 「层级」 turns it with the card still open; on 「打开」
-/// the page is kept and has the keyboard; on 「新建」 its dialog has it.
+/// the page is kept and has the keyboard; on 「新建」 the new title has it.
 #[gpui::test]
 fn space_opens_the_card_and_the_arrows_walk_it(cx: &mut TestAppContext) {
     let (_dir, lib, book) = seed();
@@ -911,43 +1000,144 @@ fn space_opens_the_card_and_the_arrows_walk_it(cx: &mut TestAppContext) {
     });
     assert!(!keys_in.read_with(cx, |k, _| k.is_open()));
     assert!(!ws.read_with(cx, |w, _| w.nav.active_tab().unwrap().focused().preview));
-    // 「新建」: its dialog, with the keyboard.
+    // 「新建」: the new page opens directly, its title taking the keyboard.
     keys(cx, "secondary-shift-l space");
     let new = card_rows(&ws, cx, &ch[1])
         .iter()
         .position(|r| r == "entry-new")
         .unwrap();
     card_to(&ws, cx, new);
+    let count = ws.read_with(cx, |w, _| w.book.v3().unwrap().entries.len());
     keys(cx, "enter");
-    wait(&ws, cx, "the new-entry dialog", |w, _| w.dialog.is_some());
-    assert!(!kb(&ws, cx).1, "the dialog has the keyboard");
+    let made = new_entry_at_title(&ws, cx, count);
     assert!(!keys_in.read_with(cx, |k, _| k.is_open()));
-    // As with the pointer: named in the dialog and made, it opens, its page
-    // with the keyboard.
-    cx.simulate_input("合成新条目");
-    keys(cx, "enter");
-    let made = |w: &Shell| {
-        let v = w.book.v3()?;
-        let e = v.entries.iter().find(|e| e.title == "合成新条目")?;
-        w.nav
-            .current()
-            .is_some_and(|t| t.same_page(&entry(&e.id)))
-            .then(|| e.id.clone())
-    };
-    wait(&ws, cx, "the new entry in front", move |w, _| {
-        made(w).is_some()
+    rename_and_undo(&ws, cx, &made);
+    assert!(!kb(&ws, cx).1);
+}
+
+fn new_entry_at_title(ws: &Entity<Shell>, cx: &mut VisualTestContext, old_count: usize) -> String {
+    wait(ws, cx, "one new untitled entry, open and kept", |w, _| {
+        let v = w.book.v3().unwrap();
+        let Some(Target::Entry { id, module: None }) = w.nav.current() else {
+            return false;
+        };
+        w.dialog.is_none()
+            && v.entries.len() == old_count + 1
+            && v.entry(id.as_str()).is_some_and(|e| e.title == "未命名")
+            && !w.nav.active_tab().unwrap().focused().preview
     });
-    let made_id = ws.read_with(cx, |w, _| made(w).unwrap());
-    wait_until(cx, "its page with the keyboard", |cx| {
+    let id = ws.read_with(cx, |w, _| match w.nav.current().unwrap() {
+        Target::Entry { id, .. } => id.to_string(),
+        _ => unreachable!(),
+    });
+    wait_until(cx, "the full title selected", |cx| {
         cx.update(|window, cx| {
-            ws.read(cx)
-                .editors
-                .get(&entry(&made_id).key())
-                .and_then(|p| p.v3.as_ref())
-                .is_some_and(|page| page.read(cx).focus.contains_focused(window, cx))
+            let Some(head) = dr_view_page::entry_head::head_of(&id, cx) else {
+                return false;
+            };
+            let field = head.read(cx).title().read(cx);
+            field.focus_handle(cx).is_focused(window)
+                && field.text() == "未命名"
+                && field.composer().selection() == (0.."未命名".len())
         })
     });
-    assert!(!kb(&ws, cx).1);
+    id
+}
+
+fn rename_and_undo(ws: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    cx.simulate_input("合成新条目");
+    cx.update(|_, cx| {
+        let head = dr_view_page::entry_head::head_of(id, cx).unwrap();
+        assert_eq!(head.read(cx).title().read(cx).text(), "合成新条目");
+    });
+    keys(cx, "enter");
+    wait(ws, cx, "the new title saved", |w, _| {
+        w.book.v3().unwrap().entry(id).unwrap().title == "合成新条目"
+    });
+    // Use the book's undo, as when the caret has left the page.
+    cx.update(|window, cx| {
+        let focus = ws.read(cx).focus_handle().clone();
+        focus.focus(window, cx);
+    });
+    keys(cx, "secondary-z");
+    wait(ws, cx, "the rename undone in one step", |w, _| {
+        w.book.v3().unwrap().entry(id).unwrap().title == "未命名"
+    });
+    keys(cx, "secondary-z");
+    wait(ws, cx, "the creation undone in one step", |w, _| {
+        w.book.v3().unwrap().entry(id).is_none() && !w.nav.is_open(&entry(id))
+    });
+}
+
+fn press_block_new(
+    ws: &Entity<Shell>,
+    cx: &mut VisualTestContext,
+    host: &str,
+    block: dr_shell::v3::page::Block,
+) -> String {
+    let target = entry(host);
+    ws.update(cx, |w, cx| w.open(target.clone(), Open::KEEP, cx));
+    let selector = match block {
+        dr_shell::v3::page::Block::Below => "v3-block-new-children",
+        dr_shell::v3::page::Block::Attached => "v3-block-new-members",
+    };
+    wait_until(cx, "the block's new button drawn", |cx| {
+        cx.debug_bounds(selector).is_some()
+    });
+    let count = ws.read_with(cx, |w, _| w.book.v3().unwrap().entries.len());
+    let at = cx.debug_bounds(selector).unwrap().center();
+    click(cx, at, 1);
+    new_entry_at_title(ws, cx, count)
+}
+
+#[gpui::test]
+fn below_block_creates_without_a_template_when_no_default_is_set(cx: &mut TestAppContext) {
+    let (_dir, lib, book) = seed();
+    let ids = ids(&lib, &book);
+    call(
+        &lib,
+        "entry.update",
+        json!({"book": book, "id": ids.act1, "overrides": {"default_template": null}}),
+    );
+    let (ws, cx) = open(cx, &lib, &book);
+    let made = press_block_new(&ws, cx, &ids.act1, dr_shell::v3::page::Block::Below);
+    ws.read_with(cx, |w, _| {
+        let e = w.book.v3().unwrap().entry(&made).unwrap();
+        assert_eq!(e.parent.as_deref(), Some(ids.act1.as_str()));
+        assert!(e.template.is_none() && e.primary.is_none());
+    });
+    rename_and_undo(&ws, cx, &made);
+}
+
+#[gpui::test]
+fn attached_block_uses_the_hosts_default_template_and_residence(cx: &mut TestAppContext) {
+    let (_dir, lib, book) = seed();
+    let ids = ids(&lib, &book);
+    call(
+        &lib,
+        "entry.update",
+        json!({
+            "book": book,
+            "id": ids.lighthouse,
+            "overrides": {"home": ids.act2, "default_template": "tpl-chapter"}
+        }),
+    );
+    let (ws, cx) = open(cx, &lib, &book);
+    let host = &ids.lighthouse;
+    let made = press_block_new(&ws, cx, host, dr_shell::v3::page::Block::Attached);
+    ws.read_with(cx, |w, _| {
+        let v = w.book.v3().unwrap();
+        let e = v.entry(&made).unwrap();
+        assert_eq!(e.parent.as_deref(), Some(ids.act2.as_str()));
+        assert_eq!(e.template.as_deref(), Some("tpl-chapter"));
+        assert_eq!(e.primary.as_deref(), Some(host.as_str()));
+        assert!(
+            v.memberships
+                .iter()
+                .any(|m| m.host == *host && m.member == made)
+        );
+    });
+    rename_and_undo(&ws, cx, &made);
 }
 
 /// 「放进最近删除」 in the card: the row goes, the keyboard on the row after
@@ -1147,18 +1337,23 @@ fn a_grid_is_walked_by_where_its_tiles_are(cx: &mut TestAppContext) {
         .unwrap()
         .id
         .clone();
-    // 苏竹 陆云水 / 韩水 and one more; then a folder after the grid.
+    // 苏竹 陆云水 韩水 and two more (five in all, so both a two-column macOS
+    // sidebar and a three-column Windows sidebar have two lines with a
+    // second column and a short last line); then a folder after the grid.
     let mut tiles: Vec<String> = v.levels[&people].children.clone();
-    tiles.push(
-        call(
-            &lib,
-            "entry.create",
-            json!({"book": book, "parent": people, "template": "tpl-character", "title": "合成人物"}),
-        )["id"]
-            .as_str()
-            .unwrap()
-            .to_owned(),
-    );
+    for title in ["合成人物", "合成同伴"] {
+        tiles.push(
+            call(
+                &lib,
+                "entry.create",
+                json!({"book": book, "parent": people, "template": "tpl-character", "title": title}),
+            )["id"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    assert_eq!(tiles.len(), 5);
     let after = call(
         &lib,
         "entry.create",
@@ -1167,6 +1362,11 @@ fn a_grid_is_walked_by_where_its_tiles_are(cx: &mut TestAppContext) {
         .as_str()
         .unwrap()
         .to_owned();
+    let grouped = call(
+        &lib,
+        "entry.create",
+        json!({"book": book, "parent": after, "template": "tpl-character", "title": "合成框内人物"}),
+    )["id"].as_str().unwrap().to_owned();
     call(
         &lib,
         "tab.put",
@@ -1179,12 +1379,35 @@ fn a_grid_is_walked_by_where_its_tiles_are(cx: &mut TestAppContext) {
         sidebar(&ws, cx).read_with(cx, |s, cx| s.state(cx)["display"].clone()),
         json!("grid")
     );
+    let selectors: Vec<&'static str> = tiles
+        .iter()
+        .map(|id| &*Box::leak(format!("g2-tile-name-{id}").into_boxed_str()))
+        .collect();
+    wait_until(cx, "the grid tiles drawn", |cx| {
+        selectors.iter().all(|s| cx.debug_bounds(s).is_some())
+    });
+    for _ in 0..4 {
+        pump(cx);
+    }
+    let initial_places: Vec<_> = selectors
+        .iter()
+        .map(|s| cx.debug_bounds(s).expect("initial grid tile"))
+        .collect();
+    let cols = initial_places
+        .iter()
+        .filter(|b| b.origin.y == initial_places[0].origin.y)
+        .count();
+    let narrowest_fits = if cfg!(target_os = "windows") { 3 } else { 2 };
+    assert_eq!(
+        cols, narrowest_fits,
+        "initial grid columns: {initial_places:?}"
+    );
     let t = tree(&ws, cx);
     let stops = t.read_with(cx, |t, _| t.stops());
     assert_eq!(
         stops
             .iter()
-            .filter(|s| s.tile)
+            .filter(|s| s.tile && s.parent.as_deref() == Some(people.as_str()))
             .map(|s| s.id.clone())
             .collect::<Vec<_>>(),
         tiles
@@ -1199,20 +1422,29 @@ fn a_grid_is_walked_by_where_its_tiles_are(cx: &mut TestAppContext) {
         painted(cx, format!("g2-entry-{people}-row-{row}-{id}-keyboard"))
     };
     assert!(tile_ring(cx, &ws, &tiles[0]), "the tile has the ring");
-    keys(cx, "right");
-    assert!(in_tree(&ws, cx, &tiles[1]));
+    for tile in &tiles[1..cols] {
+        keys(cx, "right");
+        assert!(in_tree(&ws, cx, tile));
+    }
     keys(cx, "right");
     assert!(
-        in_tree(&ws, cx, &tiles[2]),
+        in_tree(&ws, cx, &tiles[cols]),
         "→ at a line's end: the next line's first"
     );
     keys(cx, "left");
     assert!(
-        in_tree(&ws, cx, &tiles[1]),
+        in_tree(&ws, cx, &tiles[cols - 1]),
         "← at a line's start: the line above's last"
     );
+    for _ in 1..(cols - 1) {
+        keys(cx, "left");
+    }
+    assert!(in_tree(&ws, cx, &tiles[1]));
     keys(cx, "down");
-    assert!(in_tree(&ws, cx, &tiles[3]), "↓: the nearest tile across");
+    assert!(
+        in_tree(&ws, cx, &tiles[cols + 1]),
+        "↓ keeps the column when the next line has one"
+    );
     keys(cx, "up");
     assert!(in_tree(&ws, cx, &tiles[1]));
     keys(cx, "up");
@@ -1225,15 +1457,87 @@ fn a_grid_is_walked_by_where_its_tiles_are(cx: &mut TestAppContext) {
         in_tree(&ws, cx, &people),
         "← on the first tile: the row it is under"
     );
-    keys(cx, "down down down");
+    let last_full_end = (tiles.len() / cols) * cols - 1;
+    keys(cx, "down");
+    for _ in 0..last_full_end {
+        keys(cx, "right");
+    }
+    assert!(in_tree(&ws, cx, &tiles[last_full_end]));
+    keys(cx, "down");
+    assert!(
+        in_tree(&ws, cx, tiles.last().unwrap()),
+        "↓: the nearest tile across"
+    );
+    keys(cx, "down");
     assert!(
         in_tree(&ws, cx, &after),
         "↓ on the bottom line: out, the row after"
     );
     keys(cx, "up");
     assert!(
-        in_tree(&ws, cx, &tiles[3]),
+        in_tree(&ws, cx, tiles.last().unwrap()),
         "back into the grid: its last line"
+    );
+    // The common compact presentation frames this category, but a stored
+    // grid keeps its existing keyboard walk, including cells in the frame.
+    keys(cx, "down right");
+    assert!(
+        in_tree(&ws, cx, &grouped),
+        "→ into the category's drawn tile"
+    );
+    assert!(
+        tile_ring(cx, &ws, &grouped),
+        "the framed tile has its keyboard ring"
+    );
+    keys(cx, "left");
+    assert!(
+        in_tree(&ws, cx, &after),
+        "← from its first cell returns to the category"
+    );
+    keys(cx, "left right right");
+    assert!(
+        in_tree(&ws, cx, &grouped),
+        "fold / unfold / enter the category"
+    );
+    keys(cx, "escape");
+    let mut lines = Vec::new();
+    for width in [600.0, 280.0, 600.0] {
+        ws.update(cx, |ws, cx| {
+            ws.left.width = width;
+            cx.notify();
+        });
+        wait_until(cx, "the resized grid tiles drawn", |cx| {
+            selectors.iter().all(|s| cx.debug_bounds(s).is_some())
+        });
+        for _ in 0..5 {
+            pump(cx);
+        }
+        let places: Vec<_> = selectors
+            .iter()
+            .map(|s| cx.debug_bounds(s).expect("resized grid tile"))
+            .collect();
+        let first_line = places
+            .iter()
+            .filter(|b| b.origin.y == places[0].origin.y)
+            .count();
+        lines.push(first_line);
+        keys(cx, "secondary-shift-l down");
+        assert!(in_tree(&ws, cx, &tiles[0]));
+        keys(cx, "down");
+        let destination = places
+            .iter()
+            .position(|b| b.origin.y > places[0].origin.y)
+            .map_or(after.as_str(), |i| tiles[i].as_str());
+        assert!(
+            in_tree(&ws, cx, destination),
+            "↓ follows the painted row after resizing to {width}: {places:?}"
+        );
+        keys(cx, "escape");
+    }
+    assert_eq!(
+        lines,
+        [tiles.len(), narrowest_fits, tiles.len()],
+        "grid keys saw the actual reflowed rows"
     );
 }
 
@@ -1314,6 +1618,75 @@ fn cmd_z_in_the_column_is_the_books_and_typing_does_nothing(cx: &mut TestAppCont
         revision
     );
     assert_eq!(stored(&lib, &ch[0]), text, "typing reached no page");
+}
+
+#[gpui::test]
+fn sidebar_hover_card_opens_beside_the_row_and_replaces_the_keyboard_card(cx: &mut TestAppContext) {
+    let (_dir, lib, book) = seed();
+    let ids = ids(&lib, &book);
+    let (ws, cx) = open(cx, &lib, &book);
+    tab(&ws, cx, Some(&ids.manuscript));
+    let [one, two, three, ..] = ids.ch.as_slice() else {
+        panic!("the seed has at least three chapters");
+    };
+    open_page(&ws, cx, one);
+    keys(cx, "secondary-shift-l space");
+
+    let row = |id: &str, cx: &mut VisualTestContext| keys_of(&ws, cx, id).remove(0);
+    let popup = |id: &str, cx: &mut VisualTestContext| {
+        let key = row(id, cx);
+        let n = list_row(&ws, cx, &key);
+        cx.debug_bounds(Box::leak(
+            format!("g2-card-{}-row-{n}-{id}-card-popup", ids.manuscript).into_boxed_str(),
+        ))
+    };
+    assert!(popup(one, cx).is_some(), "the keyboard card opened");
+    let two_key = row(two, cx);
+    let at = row_at(cx, &two_key);
+    cx.simulate_mouse_move(at, None, Modifiers::none());
+    pump(cx);
+    assert!(popup(one, cx).is_some(), "still open during pointer dwell");
+    cx.executor()
+        .advance_clock(dr_ui::tokens::motion::dwell::HOVER_CARD_DELAY);
+    pump(cx);
+    assert!(popup(one, cx).is_none(), "the previous card closed");
+    let card = popup(two, cx).expect("the pointer's card is drawn");
+    let target = cx
+        .debug_bounds(Box::leak(format!("kb-row-{two_key}").into_boxed_str()))
+        .unwrap();
+    let below_key = row(three, cx);
+    let below = cx
+        .debug_bounds(Box::leak(format!("kb-row-{below_key}").into_boxed_str()))
+        .unwrap();
+    assert!(card.left() >= target.right(), "{card:?} beside {target:?}");
+    assert!((f32::from(card.top() - target.top())).abs() <= 1.0);
+    assert!(card.left() >= below.right(), "the next row is clear");
+    assert!(
+        in_tree(&ws, cx, one),
+        "the keyboard returned to its own row"
+    );
+    let tree = tree(&ws, cx);
+    assert!(tree.read_with(cx, |tree, cx| tree.card_row(cx).is_none()));
+
+    let first_key = row(one, cx);
+    let first_at = row_at(cx, &first_key);
+    for (pointer, expected, previous) in [(first_at, one, two), (at, two, one)] {
+        cx.simulate_mouse_move(pointer, None, Modifiers::none());
+        pump(cx);
+        cx.executor()
+            .advance_clock(dr_ui::tokens::motion::dwell::HOVER_CARD_DELAY);
+        pump(cx);
+        assert!(popup(expected, cx).is_some(), "pointer opens its row again");
+        assert!(popup(previous, cx).is_none(), "the previous card closed");
+        assert!(in_tree(&ws, cx, one), "the keyboard stays on its row");
+    }
+
+    keys(cx, "space");
+    assert!(popup(one, cx).is_some(), "Space opens the keyboard's card");
+    assert!(
+        popup(two, cx).is_none(),
+        "only one slot in the other direction too"
+    );
 }
 
 /// The keyboard's row has the still ring, beside the brush frame of the

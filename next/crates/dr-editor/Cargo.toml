@@ -13,6 +13,8 @@ dr-model.workspace = true
 dr-store.workspace = true
 dr-text.workspace = true
 dr-ui.workspace = true
+# CM2: a custom module's 一行 in an entry name's hover card.
+dr-view-module-look.workspace = true
 dr-workspace.workspace = true
 futures.workspace = true
 gpui.workspace = true
@@ -36,18 +38,16 @@ gpui = { workspace = true, features = ["test-support"] }
 gpui-prose = { workspace = true, features = ["conformance"] }
 # `test-support` gives book-bench and prose-bench (`headless`, `decor`,
 # `capture`) GPUI's headless renderer.
-gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["runtime_shaders", "test-support"] }
 # Synthetic pictures for embedded materials (tests, page-capture).
 png.workspace = true
 tempfile.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 # book-bench and prose-bench read the process's memory footprint and CPU
-# time; prose-bench also asks AppKit to draw right after an edit
-# (present-now) and drops the input method's marked text.
+# time. (prose-bench's editor uses gpui-prose's own platform hooks, as the
+# app's do.)
 libc.workspace = true
-objc2.workspace = true
-raw-window-handle.workspace = true
 
 [[example]]
 name = "edit"

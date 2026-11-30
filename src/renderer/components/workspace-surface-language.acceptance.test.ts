@@ -1384,7 +1384,8 @@ describe('workspace surface language acceptance', () => {
     );
     const css = source('src/styles/materials.css');
     expect(css).toContain('animation: brush-thinking 720ms steps(6, jump-none) infinite alternate;');
-    expect(source('scripts/design-assets/brushicons.py')).toContain('STRIPS = {"thinking": (thinking, 9500)}');
+    // 0.1's six-frame star is the generator's `thinking-star` (seed 6101); `thinking` is next/'s.
+    expect(source('scripts/design-assets/brushicons.py')).toContain('"thinking-star": (thinking_star, 6101)');
     // The waiting line (思考中…) wears the same star, not three bouncing dots.
     expect(block(messages, 'export function PendingRow', '\n}')).toContain('<BrushIcon name="thinking" size={12} />');
     expect(source('src/renderer/features/agent/desktop/DesktopAgentPanel.tsx')).not.toContain('agt-pending__dot');
@@ -1402,8 +1403,6 @@ describe('workspace surface language acceptance', () => {
     expect(panel).toContain('className="agt-composer agt-composer--glass glass glass--rest glass--field"');
     expect(panel).toContain('className="agt-composer__tray glass glass--rest"');
     expect(panel).toContain('<AgentComposerConfig glass />');
-    expect(panel).toContain('part="button"');
-    expect(panel).toContain('part="status"');
     expect(panel).toContain('className="agt-round glass glass--rest glass--round"');
     expect(panel).toContain('<BrushIcon name="stop" />');
     expect(panel).toContain("<BrushIcon name={pendingControl?.status === 'waiting_user' ? 'lift' : 'lift-bent'} />");

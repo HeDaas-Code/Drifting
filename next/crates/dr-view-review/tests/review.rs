@@ -1235,3 +1235,125 @@ fn a_full_stop_never_opens_a_line_in_a_card(cx: &mut TestAppContext) {
         "a full stop took a row of its own after {grew:?} characters"
     );
 }
+
+#[gpui::test]
+fn review_at_links_exclude_the_owner_and_survive_editing_rename_and_trash(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.bind_keys(dr_ui::input::bindings()));
+    let dir = tempfile::tempdir().unwrap();
+    let ws = Workspace::open_dir(dir.path(), "review-at").unwrap();
+    let seed = dr_testkit::seed::generate_v3(
+        dr_testkit::seed::Preset::Tiny,
+        dr_testkit::seed::DEFAULT_SEED,
+    )
+    .unwrap();
+    let book = seed.books[0].book_id().to_string();
+    let owner = seed.books[0]
+        .book
+        .view()
+        .entries()
+        .into_iter()
+        .find(|e| e.parent.is_some() && !e.title.is_empty())
+        .unwrap();
+    seed.write_to(ws.library()).unwrap();
+    let target =
+        dr_testkit::seed::acceptance::novel_entry(&ws, &book, "tpl-character", "林间客", None);
+    let target_id = target["id"].as_str().unwrap();
+    let target_title = target["title"].as_str().unwrap();
+    out(
+        &ws,
+        "module.set_field",
+        json!({"book":book,"entry":target_id,
+        "module":"mod-fields","field":"aliases","value":["归鹤"]}),
+    );
+    let e = Env {
+        _dir: dir,
+        ws,
+        book,
+    };
+    let id = out(
+        &e.ws,
+        "comment.create",
+        json!({"book":e.book,
+        "target":{"kind":"entry","id":owner.id},"body":""}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (view, _, cx) = open_tab(cx, &e, None);
+    cx.update(|window, _| window.activate_window());
+    assert!(wait_for(cx, |cx| view.read_with(cx, |v, _| v.is_loaded())));
+    let mut revealed = view.update(cx, |v, cx| v.reveal_comment(&e.book, &id, cx));
+    assert!(wait_for(cx, |cx| {
+        redraw(cx);
+        revealed.try_recv().unwrap_or(None) == Some(true)
+    }));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.edit(&id, window, cx)));
+    redraw(cx);
+    let body = || listed(&e).into_iter().find(|c| c["id"] == id).unwrap()["body"].clone();
+    for (prefix, query) in [("见 ", "@归鹤"), ("", "@gh")] {
+        redraw(cx);
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input(&format!("{prefix}{query}"));
+        redraw(cx);
+        cx.simulate_keystrokes("enter");
+        redraw(cx);
+        cx.simulate_keystrokes("secondary-enter");
+        let start = prefix.chars().count();
+        assert!(
+            wait_for(cx, |_| body()["text"] == format!("{prefix}{target_title}")
+                // Picked with @: recorded as manual (`kernel-v5.md` §16).
+                && body()["links"]
+                    == json!([{"start":start,"end":start+target_title.chars().count(),"entry":target_id,"manual":true}])),
+            "{query} picked {body:?}",
+            body = body()
+        );
+        if !prefix.is_empty() {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.edit(&id, window, cx)));
+        }
+    }
+    // Renaming projects a current label, without losing identity.
+    out(
+        &e.ws,
+        "entry.update",
+        json!({"book":e.book,"id":target_id,"title":"RL 链接新名"}),
+    );
+    assert!(wait_for(cx, |cx| view.read_with(cx, |v, _| v
+        .v3_snapshot()
+        .unwrap()
+        .items
+        .iter()
+        .any(
+            |i| i.comment.id.as_str() == id && i.comment.body.text == "RL 链接新名"
+        ))));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.edit(&id, window, cx)));
+    redraw(cx);
+    // The line's start, as the text area binds it: ⌘← on macOS, Home
+    // elsewhere.
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-left"
+    } else {
+        "home"
+    });
+    cx.simulate_input("前 ");
+    cx.simulate_keystrokes("secondary-enter");
+    assert!(wait_for(cx, |_| body()["text"] == "前 RL 链接新名"));
+    assert_eq!(body()["links"][0]["start"], 2);
+    out(&e.ws, "entry.trash", json!({"book":e.book,"id":target_id}));
+    assert!(body()["links"].as_array().unwrap().is_empty());
+    out(
+        &e.ws,
+        "entry.restore",
+        json!({"book":e.book,"id":target_id}),
+    );
+    assert_eq!(body()["links"][0]["entry"], json!(target_id));
+
+    // @ on the owner remains literal text; Enter does not pick the owner.
+    cx.update(|window, cx| view.update(cx, |v, cx| v.edit(&id, window, cx)));
+    redraw(cx);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input(&format!("@{}", owner.title));
+    redraw(cx);
+    cx.simulate_keystrokes("secondary-enter");
+    assert!(wait_for(cx, |_| body()["text"] == format!("@{}", owner.title)));
+    assert!(body()["links"].as_array().unwrap().is_empty());
+}

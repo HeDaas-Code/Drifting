@@ -12,6 +12,9 @@ dirs.workspace = true
 bytes.workspace = true
 dr-agent.workspace = true
 dr-agent-tools.workspace = true
+# The 0.1 client's library registry, read-only (`v1`: its other libraries'
+# MCP folders).
+dr-import-v1.workspace = true
 dr-model.workspace = true
 dr-platform.workspace = true
 dr-store.workspace = true
@@ -40,6 +43,8 @@ libc.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
+# `proxy::fake`: a fake proxy as the system's (`tests/outbound.rs`).
+dr-platform = { workspace = true, features = ["test-support"] }
 dr-testkit.workspace = true
 insta.workspace = true
 tempfile.workspace = true

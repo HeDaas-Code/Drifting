@@ -10,8 +10,11 @@
 
 mod about;
 mod check;
+#[cfg(test)]
+mod data_folder_tests;
 mod identity;
 mod library;
+mod markdown_folder;
 mod probe;
 mod sync;
 
@@ -60,11 +63,15 @@ fn main() {
 
     probe::start();
     let platform = dr_platform::Identity::current();
+    // `dirs.own` holds this client's files. Under the release identity
+    // `dirs.data` is the 0.1 client's folder: only the MCP connection files
+    // (`dr_view_agent::mcp`) and the import's search for the 0.1 libraries
+    // use it (dr-platform's `paths`).
     let dirs = dr_platform::AppDirs::for_identity(platform).ok();
     // The settings file holds the crash-report consent, which `crash::init`
     // needs before anything else runs. Reading it is plain file I/O.
     let settings = match &dirs {
-        Some(dirs) => SettingsFile::open(&dirs.data),
+        Some(dirs) => SettingsFile::open(&dirs.own),
         None => SettingsFile::in_memory(),
     };
     let consent = settings.bool(dr_shell::settings::registry::CRASH_REPORTS);
@@ -87,11 +94,11 @@ fn main() {
         return;
     };
     // The library opens on its own thread while AppKit launches, with this
-    // device's identity from the data folder (`library::open`); the shell
-    // takes it once the app is ready. Without one the window still opens,
-    // with no book.
+    // device's identity from the data folder (`library::open_active`); the
+    // shell takes it once the app is ready. Without one the window still
+    // opens, on the page that says the library could not be opened.
     let library = dirs.as_ref().map(|dirs| {
-        let data = dirs.data.clone();
+        let data = dirs.own.clone();
         std::thread::Builder::new()
             .name("library-open".into())
             .spawn(move || {
@@ -102,10 +109,25 @@ fn main() {
     });
     let deep_links = DeepLinks::new(platform.url_scheme);
     deep_links.push_args(&args);
+    let tray_slot: std::sync::Arc<
+        std::sync::Mutex<Option<std::sync::Arc<dr_platform::tray::TrayController>>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let second_instance_pending = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     instance.listen({
         let deep_links = deep_links.clone();
+        let tray_slot = tray_slot.clone();
+        let second_instance_pending = second_instance_pending.clone();
         move |args| {
             deep_links.push_args(args);
+            // The slot stays locked while the launch is noted, and the main
+            // thread fills it under the same lock, so a launch that arrives
+            // while the controller is being installed is not lost between
+            // the two.
+            let slot = tray_slot.lock().unwrap_or_else(|e| e.into_inner());
+            match slot.as_ref() {
+                Some(tray) => tray.notify_second_instance(),
+                None => second_instance_pending.store(true, std::sync::atomic::Ordering::SeqCst),
+            }
         }
     });
 
@@ -140,55 +162,86 @@ fn main() {
             url_scheme: platform.url_scheme,
             forced_appearance: forced_appearance(),
         };
-        let library = match library {
+        // Without a library the window shows the page that says why
+        // (`dr_shell::library_failure`), never an empty bookshelf.
+        let data = dirs.as_ref().map(|dirs| dirs.own.as_path());
+        let (library, library_failure) = match library {
             Some(Ok(thread)) => match thread.join() {
                 Ok((Ok(lib), took)) => {
                     probe::library_opened(took);
-                    Some(lib)
+                    (Some(lib), None)
                 }
                 Ok((Err(error), _)) => {
-                    log::error!(
-                        "the library could not be opened: {error} ({})",
-                        error.code()
-                    );
-                    None
+                    let code = library::open_failure_code(&error);
+                    log::error!("the library could not be opened: {error} ({code})");
+                    crash_reports.report_integrity(&format!("library-open-failed:{code}"));
+                    (None, Some(library::failure(&error, data)))
                 }
                 Err(_) => {
                     log::error!("opening the library panicked");
-                    None
+                    crash_reports.report_integrity("library-open-panicked");
+                    (None, Some(library::other_failure("panicked", data)))
                 }
             },
             Some(Err(error)) => {
                 log::error!("could not start opening the library: {error}");
-                None
+                (None, Some(library::other_failure("not-started", data)))
             }
-            None => None,
+            None => {
+                log::error!("there is no data folder, so no library");
+                (None, Some(library::other_failure("no-data-folder", None)))
+            }
         };
         let services = Services {
             deep_links: Some(deep_links),
             crash_reports: Some(crash_reports),
             library,
+            library_failure,
             book: std::env::var(BOOK_ENV)
                 .ok()
                 .filter(|b| !b.trim().is_empty()),
         };
         dr_shell::init(info, services, settings, cx);
-        dr_view_agent::mcp::init(platform, dirs.as_ref(), cx);
+        let locale = dr_shell::Settings::locale(cx);
+        match dr_platform::tray::TrayController::install(
+            platform,
+            dr_platform::tray::TrayLabels::for_locale(locale.code()),
+        ) {
+            Ok(tray) => {
+                {
+                    let mut slot = tray_slot.lock().unwrap_or_else(|e| e.into_inner());
+                    if second_instance_pending.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        tray.notify_second_instance();
+                    }
+                    *slot = Some(tray.clone());
+                }
+                dr_shell::tray::install(tray, cx);
+            }
+            Err(error) => {
+                log::warn!("could not install notification area controller: {error}");
+            }
+        }
+        // The 0.1 libraries' own MCP folders too (`libraries/<id>/mcp`), for
+        // the books of the library their owner has here (`mcp_v1_owner`).
+        // A development build finds no 0.1 folder unless one is named.
+        let v1 = dr_view_import::v1_data_dir().map(|data| dr_view_agent::mcp::V1 {
+            data,
+            owner_of: std::sync::Arc::new(mcp_v1_owner),
+        });
+        dr_view_agent::mcp::init(platform, dirs.as_ref(), v1, cx);
         dr_view_agent::init(platform, cx);
         // ⌘Q hides the app before the quit hooks run (F7).
         dr_shell::quit::hide_first(cx);
         // M35: Hosted account sign-in, first-run welcome step, and account library isolation.
         dr_view_account::init(
-            sync::account_service_for_build(
-                platform,
-                dirs.as_ref().map(|dirs| dirs.data.as_path()),
-            ),
+            sync::account_service_for_build(platform, dirs.as_ref().map(|dirs| dirs.own.as_path())),
             cx,
         );
         // M36: automatic Hosted Sync v2 runtime, paper status mark, and release drain.
         sync::init(platform, cx);
         // M24: the sea under the windows, the first run, the tour.
         dr_view_sea::shell::init(cx);
+        markdown_folder::init(cx);
         // Stage 2 pages: the bookshelf opens first, Project Home is the
         // paper under no tab; the element and category pages' fields go
         // around their text (M11).
@@ -205,8 +258,13 @@ fn main() {
         });
         // M03: the chapter page's head and end around every editor.
         dr_view_page::init(cx);
+        // PF: ⌘V in a body keeps the formatting other programs copy.
+        dr_editor::set_clipboard_html(cx, dr_platform::clipboard::read_html);
+        dr_editor::set_clipboard_html_writer(cx, dr_platform::clipboard::write_html);
         dr_view_elements::init(cx);
         dr_view_templates::init(cx);
+        // CM3: the module workbench, a pill whose side columns are its own.
+        dr_view_module_bench::init(cx);
         // M16: the 构想 panel in the left sidebar, an idea's ⋯ rows.
         // M14 and M15: the Bottom Panel's timeline (⌘J) and the chapter in
         // front's plot planner.
@@ -216,21 +274,28 @@ fn main() {
         dr_view_material::init(cx);
         // M22: Island / Relate layouts inside Left Tab Fill on canonical v3.
         dr_view_element_overview::init(cx);
+        // RL: the right sidebar's 「关系」.
+        dr_view_relations::init(cx);
         // M39: the feedback dialog (`SendFeedback`, a crash follow-up in the
         // notification center), by mail unless built with the Hosted service.
         dr_view_feedback::init(
             dr_view_feedback::Service::for_build(
                 platform,
-                dirs.as_ref().map(|dirs| dirs.data.as_path()),
+                dirs.as_ref().map(|dirs| dirs.own.as_path()),
                 env!("CARGO_PKG_VERSION"),
             ),
             cx,
         );
-        if let Some(token) = cx
-            .try_global::<dr_view_account::Service>()
-            .and_then(|s| s.inner.current_token())
-        {
-            dr_view_feedback::Service::set_session(Some(token), cx);
+        // The account module started before the dialog was registered:
+        // hand over the session and the reply-to address it already has.
+        if let Some((token, email)) = cx.try_global::<dr_view_account::Service>().map(|s| {
+            (
+                s.inner.current_token(),
+                dr_view_account::account_email(&s.state),
+            )
+        }) {
+            dr_view_feedback::Service::set_session(token, cx);
+            dr_view_feedback::Service::set_account_email(email, cx);
         }
         // M10: the bookshelf's 「导入 · Drifting 0.1」.
         dr_view_import::init(cx);
@@ -271,7 +336,7 @@ fn main() {
         dr_view_update::init(
             dr_view_update::Service::for_build(
                 platform,
-                dirs.as_ref().map(|dirs| dirs.data.as_path()),
+                dirs.as_ref().map(|dirs| dirs.own.as_path()),
                 env!("CARGO_PKG_VERSION"),
             ),
             cx,
@@ -283,7 +348,7 @@ fn main() {
         cx.on_action(about::open);
         if !cfg!(target_os = "macos") {
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+                if cx.windows().is_empty() && !dr_shell::tray::keeps_in_notification_area(cx) {
                     dr_shell::quit::request(cx);
                 }
             })
@@ -299,6 +364,17 @@ fn main() {
 /// `local::cli` in `src-tauri/src/mcp_server.rs`).
 fn run_mcp_bridge(connection: &Path) -> Result<(), String> {
     dr_mcp::bridge::run(connection)
+}
+
+/// Who owns the library at `root`, by this app's `libraries.json` (the
+/// import's rule, `reimport::library_owner`): the 0.1 libraries' MCP folders
+/// of that owner reach its books (`dr_mcp::v1`). A library the registry does
+/// not name as the active one has no owner here, and reaches none.
+fn mcp_v1_owner(root: &Path) -> Option<dr_mcp::v1::Owner> {
+    match dr_view_import::reimport::library_owner(root).ok()? {
+        dr_account::LibraryOwner::Local => Some(dr_mcp::v1::Owner::Local),
+        dr_account::LibraryOwner::Account { subject } => Some(dr_mcp::v1::Owner::Account(subject)),
+    }
 }
 
 fn open_workspace(cx: &mut App) {

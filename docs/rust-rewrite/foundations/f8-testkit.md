@@ -25,7 +25,7 @@
 | 测量证据和过期检查 | `src/evidence.rs`、`cargo xtask evidence --check` | 1 | 做完；旧证据待各自迁移 |
 | 崩溃试验台 | `src/crash.rs`，F2 示范在 `tests/crash_store.rs` | 1 | 做完 |
 | 基准约定和 `bench` 程序 | `src/bench.rs`、`src/bin/bench.rs` | 1、2 | 两个套件：dr-store、dr-workspace（收编 F3 的测量） |
-| 门禁 | `next/xtask/` | 1、3、6 | 11 道（第三个里程碑加了「调试桥不进正式包」，第六个加了「热重载不进正式包、依赖不成环」）和 `check-binary`，接进了 `next.yml` |
+| 门禁 | `next/xtask/` | 1、3、6 | 门禁见下表（第三个里程碑加了「调试桥不进正式包」，第六个加了「热重载不进正式包、依赖不成环」，F7 交接准备加了「正式身份只给发布用」）和 `check-binary`，接进了 `next.yml` |
 | 开发实例隔离 | `cargo xtask dev` | 1、3、6 | 做完；`--debug-bridge` 带上调试桥，`--hot` 经 dx 热重载 |
 | 开发命令行 | `next/crates/dr-cli/` | 1、2、3 | 接上 F3 的注册表：`describe`、`call`、脚本化 `scenario`、`inspect`；`app` 子命令，场景能启动和驱动应用 |
 | 调试桥 | `next/crates/dr-debug-bridge/`、`dr-debug-protocol/` | 3、4 | 做完：打开书和页、打字、按键、动作、F3 命令、读外壳状态和页面文字、等待、截图；第四个里程碑加了按无障碍名字找元素和按它、悬停、拖选、滚动、点进输入框、读章首和要素页头、读设置；第五个里程碑加了答系统的打开、存储面板（`panel.*`）、按卡挑按钮（`within`）、等后台写的文件、读 M41 的对话框和恢复前副本（`library.info`）。组字没做 |
@@ -273,6 +273,7 @@ cargo xtask check --skip audit         # 离线时跳过漏洞审计（它要联
 | layers | 依赖方向：界面 → 应用服务 → 数据，平台和工具在旁边。数据、应用服务、平台和工具都不能编进 GPUI，直接间接都不行；产品 crate 不依赖工具和探针（dev-dependencies 用测试工具可以）；每个成员都要在 `layers.rs` 里归了类 | 4 |
 | debug-bridge | 调试桥只能主动打开：没有哪个成员非可选地依赖 `dr-debug-bridge`（dev-dependencies 可以），没有哪个成员的 `default` 特性顺着特性表展开后会打开它，`next/script/` 下的打包脚本和发布流程草稿里不出现 `debug-bridge`。另有 `cargo xtask check-binary <文件>…` 查打好的可执行文件，见「调试桥」 | 9 |
 | hot-reload | GPUI 的热重载只能主动打开：没有哪个成员在普通依赖里直接要 `gpui/hot-reload`，没有哪个成员的 `default` 特性展开后会打开它，`next/script/` 下不出现 `hot-reload`、`dx serve`；工作区依赖图（普通、构建、开发依赖都算）里没有环，dx 打补丁要按这个图排先后。`cargo xtask check-binary` 也查这个（程序里有「GPUI hot reload」就失败），见「热重载」 | 9 |
+| release-identity | 正式版身份只给发布工作流：`dr-platform` 有 `release-identity` 特性；没有哪个成员的 `default` 特性展开后会打开它；没有哪个成员在任何依赖里（dev-dependencies 也算，`cargo test --workspace` 会把它们的特性合进每个测试）向 `dr-platform` 要它；只有 App（`drifting`）有转发它的特性，而且这个特性不带调试桥、热重载，它们也不带它；名字不以 `release` 开头的工作流（`next.yml`、`ci.yml`…）和 `xtask/src/dev.rs` 里不出现它。另外编译期拦着：`dr-debug-bridge` 和 App 断言 `!RELEASE_BUILD`，正式身份加调试桥或热重载编不过。`cargo xtask check-binary` 查打好的程序：没加 `--release-identity` 时程序里出现正式身份的标记就失败；加了就要求有它、不许有开发身份的标记；`--precompiled-shaders` 要求是预编译的 Metal 着色器（macOS 程序），见 [f7-platform.md](f7-platform.md)「第五轮」 | 9 |
 | evidence | 见上面「证据」 | 第五节 |
 | audit | 对 `next/Cargo.lock` 跑 `cargo audit`：有漏洞就失败；「不再维护」「不健全」只列出来，现在有 12 条：4 个来自 Loro（`im`、`sized-chunks`、`bitmaps`、`atomic-polyfill`，其中 `im` 和 `sized-chunks` 标了「不健全」），其余来自 GPUI。取不到漏洞数据库也算失败 | 5 |
 
@@ -344,7 +345,7 @@ cargo xtask dev --hot --debug-bridge                 # 再带上调试桥
 cargo xtask dev --hot --print-config                 # 看会跑什么命令，不启动
 ```
 
-- **原理**：钉住的 GPUI v1.27.0 带 `hot-reload` 特性（Zed PR #65738，用 Dioxus 的 subsecond）。应用经 `dx serve --hot-patch` 启动时，dx 盯着源码，改了就只编改动的那几个函数，打成补丁发给正在跑的应用；GPUI 在两次更新之间换上补丁，再让所有窗口重画。应用这边只是打开 GPUI 的这个特性（`drifting` 的 `hot-reload` 特性，`--hot` 会带上）。
+- **原理**：钉住的 GPUI（v1.27.0 起，现为 v1.29.3）带 `hot-reload` 特性（Zed PR #65738，用 Dioxus 的 subsecond）。应用经 `dx serve --hot-patch` 启动时，dx 盯着源码，改了就只编改动的那几个函数，打成补丁发给正在跑的应用；GPUI 在两次更新之间换上补丁，再让所有窗口重画。应用这边只是打开 GPUI 的这个特性（`drifting` 的 `hot-reload` 特性，`--hot` 会带上）。
 - **能换的**：视图和组件的渲染函数（`Render::render`、`RenderOnce::render`），以及它们调用到的代码：布局、颜色、文字、哪些子元素、点击处理器里写的逻辑。
 - **换不了的**（要重启，dx 会说要整个重来）：
   - 自定义元素的 `request_layout` / `prepaint` / `paint`（GPUI 不经过补丁表调它们；编辑器的正文就是这种元素）；
@@ -468,6 +469,7 @@ cargo drifting app quit
 | `nav.open` | `{target}`（页面键）、`{chapter}`（章名或 id）或 `{link}`（位置链接）：开成留下的标签（`preview: true` 是预览） |
 | `state.get` | 外壳的状态：书、书架是否盖着、当前页、标签、侧栏、浮层、焦点（`focus.editor`：当前页的编辑器有没有拿到键盘）、当前页的选区和选区浮条（`selectionBar`）、盖在稿纸上的东西（`dialog`、`history`、`composer`、`cornerMenu`）、打开着的编辑器；M41 的对话框是盖着的那一个时，`transfer` 是它的状态（`working` / `done` / `confirm` / `failed`）、标题、正文、确认键、失败的原因键；`panel` 同 `panel.state` |
 | `page.text` | 一页的段落（默认稿纸上那一页）：编辑器里的文字（每个键都已经在里面）和选区，通览全书每章前面加章名；带标题级别。`head` 是正文外面那一圈：章节页的标题、梗概、状态、第几章、⁂ 展开没有；要素页的名字、别名输入框、简介、字段行、提示；类目页的名字；以及哪个框有键盘 |
+| `page.relations` | 当前正文编辑器上一帧实际画出的条目链接位置、关系连线和就地建关系草稿（窗口逻辑像素）；只读，不打开悬停卡、不挑对端、不提交。RL 原生场景据此移动真实指针，再用键鼠完成创建 |
 | `ui.wait` | 等到窗口有库（恢复备份换库时会有一会儿没有）、书目到了、当前标签里每一页的编辑器都打开了（打不开就报错）、书架盖着时不等书；还可以要求页上出现某段文字、`state.get`（`state`）或 `page.text`（`page`）的某些字段等于某些值；超时报 `timeout` 并说明还在等什么。`{until: "time", ms}` 只是等一会儿；`{until: "file", path}` 等到应用在后台写的一个文件出现（书的导出写完以后不弹什么，只有文件），回答它的大小 |
 | `panel.state` | 系统的打开、存储面板：给下一个面板想好的答案（`armed`）、应用上一次要的面板（`last`：`kind` 是 `open` 还是 `save`、文件夹、建议的文件名、按钮上的字、答了什么）、屏幕上有没有一个真面板（`shown`）。只在 macOS |
 | `panel.answer` | `{path}`：给应用下一个要的打开或存储面板想好答案，之后再按应用的按钮：面板不显示，应用的回调马上拿到这个路径，和作者选完一样。只在 macOS |
@@ -581,13 +583,14 @@ done
 | M03 章首章末 | `page-chrome.json` | 点进标题框、全选、改名、回车：标题存下（F3 读回来对），光标在正文开头，接着打的字进第一段；梗概改了 ⌘↵ 存；改了标题按 Esc 放回原样；滚到章末点 ⁂，「改回草稿」（F3 状态变 draft），「新建下一章」：新章开在第 2 章、光标在标题里且标题选中，直接打字起名、回车、写第一句，F3 里章序和正文都对 | 58 |
 | M09 快照历史 | `history.json` | 种子书没有历史点；在第一章打一个字（第一次提交打下一个点），隔一会儿再打几个；⋯ 菜单 →「历史快照…」：一个点；点这一行展开当时的全文；「恢复…」→「确认覆盖当前版本」：打开着的编辑器回到那个点，列表多出恢复前的点（F3：`restore` 在前、`auto` 在后，字数对），F3 读出的正文对；点雾面关掉 | 35 |
 | M10 导入旧库 | `import.json` | 合成的 0.1 库放在临时文件夹，用 `DRIFTING_APP_DATA_DIR` 让应用把它当成这台设备上的 0.1 库；新库是空的。书架「导入」→ 列出找到的库 → 点它 → 导入 → 总结（一本书、40 字、imported），书架上出现《阿Q正传》→「完成」；F3 里书名、简介、字数目标、章节、正文（H1、引文的两段、TODO 那一段）、要素和别名、批注和 TODO 都对；点书卡打开、开第一章，章首和正文对 | 29 |
+| M10 第一次打开自己弹出导入 | `import-offer.json` | 合成的 0.1 库放在临时文件夹，用 `DRIFTING_APP_DATA_DIR` 指过去；场景自己的本机书库是空的，设备值里首次引导已看过。第一次启动什么都不按，等到导入列表自己出现（`/import/phase` 是 `found`），截图，Esc 关掉；退出再启动，等「全部项目」出来再等一秒半，上面没有对话框（`/import/phase` 是 `idle`）。什么都没导入 | 12 |
 | M11 要素页 | `elements.json` | 打开「沈知微」：页头的名字、简介、字段和 F3 一致，别名带 ×；改名回车就存；改成「周阿婆」（别的要素已经叫这个）被拒，弹提示、名字放回；加别名「阿微」、去掉旧别名「知微」（× 悬停才出现）；改简介；「添加字段」新加一行写「籍贯：青梅镇」；F3 读回来全对；再开它的类目页，清单里是改过的名字 | 57 |
 | M18 批注 | `review.json` | 键盘选中第一段开头四个字：选区浮条的状态有了；⌘⌥M 打开撰写框，写批注、⌘↵ 存；在第二段另选六个字，⌘⌥M，写完点「TODOs」再点「Save」；F3 里两条都锚在选中的字上，种类、原文、状态对；打开右栏「审阅」截图。浮条的「添加批注」那一步跳过（见待协调） | 41（1 步跳过） |
 | 设置 | `settings.json` | 打开设置（`app::OpenSettings`，和 ⌘, 一样）；主题点「Dark」（设置值和窗口外观都变深）；字号滑杆加一档到 18，旁边的数字跟着变；搜「width」只剩「Page width」，Esc 清空搜索；语言下拉选「简体中文」，按钮立刻变中文；关掉重开，深色、18、简体中文都还在；Esc 关掉设置 | 46 |
 | M39 反馈对话框 | `feedback.json` | 只截图、不发送：中文浅色写一条合成的反馈、展开诊断摘要的预览；英文深色再拍一张；都按「取消」关掉。开发构建没有 Hosted 服务，发送键是「用邮件发送」，没点 | 25 |
 | M41 整库备份与恢复 | `restore.json` | 设置里搜「backup」，点「Export backup…」：应用要的是存储面板、建议的文件名是 `Drifting-<日期>.drifting`，桥答上输出目录里的路径，对话框说「Saved …」和几本书、多大，点「Close」关掉；备份以后在第一章开头打字、新建一本书；「Choose backup…」答那个备份：先核对，再问「Replace and restore」（文件名、几本书、书名）；按下去外壳关库、换库、重开，窗口回到书架：新建的书没了（F3 `not_found`），第一章回到备份时，换掉的库存成了恢复前副本；再打开《慢钟》第一章，编辑器里也是备份时的字；最后答一个不是备份的文件：说「not a valid Drifting backup」（原因键 `errors.invalid`），库没动 | 64 |
 | M41 一本书导出再导入 | `book-transfer.json` | 书架上《慢钟》书卡悬停才出来的导出箭头（`within` 挑这一张卡）：存储面板建议 `慢钟.driftingbook`，答上路径，文件写出，书架还在；左栏「Import book」答这个文件：「Importing」走完就消失，书架上两本《慢钟》并排，原书 24 章没动；再答一个不是书的文件：「Could not import」「not a book exported from Drifting」（原因键 `notABook`），关掉以后还是两本 | 27 |
-| M17 关系与关系类型 | `relations.json` | 打开「沈知微」滚到页尾的「关联」；「Edit types」→「New」写「宿敌」保存；色条换第三个颜色（F3 存 `hsl(var(--story-3))`）；「Link entity」搜「林晚秋」、选「宿敌」、「Create」，F3 里有这条；× 移除；类型列表滚到底，「宿敌」的垃圾桶，对话框确认，F3 里没有了（m17-relations.md） | 57 |
+| M17 旧关系界面（历史，RD 后退役） | `relations.json` | 打开「沈知微」滚到页尾的「关联」；「Edit types」→「New」写「宿敌」保存；色条换第三个颜色（F3 存 `hsl(var(--story-3))`）；「Link entity」搜「林晚秋」、选「宿敌」、「Create」，F3 里有这条；× 移除；类型列表滚到底，「宿敌」的垃圾桶，对话框确认，F3 里没有了（m17-relations.md） | 57 |
 
 - **结果**：2026-11-08 在这台 Mac 上，带调试桥的开发版，七个场景都跑过（M18 一步按待协调跳过），写作闭环也重跑了一遍，46 步全过。截图在各自的输出目录（`target/acceptance/<场景>/`，不提交）；反馈对话框的三张真窗口截图提交在 [modules/m39/](../modules/m39/)：`window-feedback-zh-light.png`、`window-feedback-preview-zh-light.png`、`window-feedback-en-dark.png`。
 - **第五个里程碑的结果**：2026-11-08，同一台 Mac，`restore.json` 64 步、`book-transfer.json` 27 步全过，没有跳过的步。截图在 `target/acceptance/restore/`、`target/acceptance/book-transfer/`（不提交）。
@@ -670,7 +673,7 @@ done
 ### dr-platform（F7）
 
 - **路径函数**：可以给 `AppDirs` 加一个按指定 profile 算路径的函数。现在 xtask 和 `cargo drifting app` 都用 `dr_debug_protocol::place` 按同样的算法算一遍，靠测试保证和 `AppDirs` 一致。
-- **发布流程**：`script/release-next.draft.yml` 正式启用时，在打包之后加 `cargo xtask check-binary <可执行文件>`，Windows 安装包里那一份也要查。门禁已经保证这些脚本里不出现 `debug-bridge`。
+- **发布流程**：`script/release-next.draft.yml` 打包之后对 macOS 包里的程序跑 `cargo xtask check-binary --release-identity --precompiled-shaders`，对 Windows 两个架构的 `drifting.exe` 跑 `--release-identity`（2026-11-20 补全，`script/check-release` 查工作流里有这几步）。门禁已经保证这些脚本里不出现 `debug-bridge`。
 - **Windows**：调试桥在 Windows 上走本机回环 TCP，由 CI 编译，还没在 Windows 上跑过。
 
 ### 监管会话
@@ -756,3 +759,19 @@ K4-0 第二次交回实跑：`k4-0-sidebar.json` 84/84 步、0 pending，三图�
 全 workspace test 2039 passed / 0 failed / 22 ignored（测试线程 3），全套门禁通过。
 检查日志在忽略目录 `next/target/acceptance/k4-0-checks/`；永久证据仍由上述场景
 的断言和 `dr-shell/tests/v3.rs` 提供，不提交运行结果 JSON。
+
+M17 上面的 57 步记录旧「关联」模块和类型管理，RD 后已退役，不证明内核 v5 关系界面可用；当前 RL 的原生串联脚本和证据见下节。
+
+## 内核 v5 · RL 关系的原生串联验收
+
+当前脚本是 `next/crates/dr-cli/script/relations.py`。在 `next/` 构建带 `debug-bridge` 的 `drifting` 和 `dr-cli` 后运行：
+
+```bash
+python3 -I crates/dr-cli/script/relations.py --out <空输出目录>
+```
+
+脚本以 showcase 样书和一次性开发 profile 打开 macOS 副屏，真实指针/键盘完成悬停→正文就地建立→右栏定位→描述 @→关系图→批注 @；`page.relations` 只读上一帧的链接/连线坐标，写入走界面，`command.call` 的查询独立核对结果。输出 `calls.jsonl`、`window.json`、`result.json`、应用日志和截图，profile 在 finally 清理。这是 Python 断言脚本，不套用旧 JSON 场景的 57 步。
+
+本次产品树 `63eb6b918`：完整串联通过，1440×900 逻辑像素、2 倍副屏；保存的关系与批注链接经只读查询核对，11 张原生截图逐张复核，临时 profile 已清理；右栏亮起证据：`rl-window-accepted/04-revealed-row.png` 可见新建的「阿Q → 赵太爷」一行整行亮起；聚焦后图中同一条新关系及箭头：`rl-window-accepted/06c-created-edge.png` 可见完整的「阿Q」「赵太爷」、中间的「验收关系」以及指向赵太爷的箭头。不要只凭图例出现名字、关系小卡出现名字，或 `directed` 数据字段为 true，就说图上的线和箭头已看见。图的 Shift 创建和 Enter 不提交有 GPUI 真实鼠标/按键回归；除非本次原生流程另外实际操作过，不把它们写成这份串联脚本已覆盖。
+
+本轮 macOS 副屏开发构建证据不覆盖 Windows 实机、1 倍屏与实体触控板/额外真实输入法；跨独立正文编辑器的连线仍未实现。

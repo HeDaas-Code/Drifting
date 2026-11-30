@@ -1,4 +1,12 @@
 {
+  "agentImages": {
+    "image": "Imagem",
+    "remove": "Remover imagem",
+    "tooLarge": "A imagem é grande demais: no máximo {{size}} MB e {{side}} pixels de lado.",
+    "tooMany": "Uma mensagem pode levar no máximo {{max}} imagens.",
+    "unseen": "O modelo em uso não consegue ver imagens. Troque para um modelo que consiga e envie de novo.",
+    "unsupported": "Só é possível enviar imagens PNG, JPEG ou WebP."
+  },
   "agentPanel": {
     "budget": {
       "continue": "Continuar tarefa"
@@ -21,7 +29,37 @@
       "modelUnavailable": "O modelo escolhido não está no catálogo atual. Escolha outro."
     },
     "context": {
-      "tokens": "{{count}} tokens"
+      "allocation": {
+        "free": "Espaço livre",
+        "input": "Entrada atual",
+        "output": "Reserva de saída",
+        "safety": "Margem de segurança",
+        "title": "Distribuição da janela"
+      },
+      "breakdownTitle": "Conteúdo da entrada atual",
+      "categories": {
+        "assistant_messages": "Mensagens do Agent",
+        "compaction_summaries": "Resumos de compactação",
+        "provider_overhead": "Formatação do provedor",
+        "system_prompt": "Instruções do sistema",
+        "task_constraints": "Restrições da tarefa",
+        "task_plan": "Plano da tarefa",
+        "thinking": "Raciocínio",
+        "tool_calls": "Chamadas de ferramentas",
+        "tool_definitions": "Definições de ferramentas",
+        "tool_results": "Resultados de ferramentas",
+        "user_messages": "Mensagens do usuário"
+      },
+      "compaction": "Compactação",
+      "compactionDetail": "{{saved}} economizados · {{stages}} · {{count}} resumos",
+      "compactionNone": "Esta chamada não precisou de compactação",
+      "description": "Baseado no último plano de contexto verificado enviado ao modelo, não no uso acumulado do chat inteiro.",
+      "progressAria": "Uso atual do contexto do Agent",
+      "sources": "{{count}} fontes",
+      "summary": "{{used}} / {{limit}} ({{percent}}%)",
+      "title": "Uso do contexto",
+      "tokens": "{{count}} tokens",
+      "tooltip": "{{used}} / {{limit}} tokens ({{percent}}%)\nReserva de saída: {{output}} · Margem de segurança: {{safety}}"
     },
     "control": {
       "allow": {
@@ -36,9 +74,13 @@
       "start": "Envie uma mensagem ao Agent para começar. Ele pode ler e editar capítulos, elementos e relações deste projeto."
     },
     "history": {
+      "delete": "Excluir chat",
       "empty": "Ainda sem histórico",
+      "loadEarlier": "Carregar mensagens anteriores",
+      "rename": "Renomear",
       "untitled": "Sem título"
     },
+    "jumpLatest": "Ir para o mais recente",
     "newConversation": "Novo chat",
     "onboarding": {
       "connect": "Conectar um modelo",
@@ -50,7 +92,8 @@
     "pending": {
       "cancelling": "Parando…",
       "committing": "Salvando…",
-      "now": "Pensando…"
+      "now": "Pensando…",
+      "withSeconds": "Pensando · {{seconds}}s"
     },
     "setup": {
       "openSettings": "Abrir configurações"
@@ -62,17 +105,31 @@
       "done": "Registro do raciocínio",
       "streaming": "Pensando…"
     },
+    "todos": {
+      "plan": "Plano"
+    },
     "tool": {
       "result": "Resultado"
     },
     "toolbar": {
-      "history": "Histórico"
+      "history": "Histórico",
+      "historyTitle": "Histórico de chats",
+      "newTitle": "Iniciar novo chat",
+      "renameTitle": "Renomear chat atual"
     },
     "turnChanges": "Alterações do turno",
     "unavailable": "O Agent está indisponível.",
+    "usage": {
+      "inputDetail": "Entrada {{input}} (cache lido {{cacheRead}} · gravado {{cacheWrite}} · líquido {{net}})",
+      "outputTurns": "Saída {{output}} · turnos {{turns}}",
+      "session": "Sessão",
+      "toolsCount": "{{count}} ferramentas",
+      "workedFor": "O Agent trabalhou {{duration}}"
+    },
     "workingMemory": {
       "agent": "Agent",
       "author": "autor",
+      "budgetTitle": "Sem limite; solicita consolidação após 20k e 40k tokens e em todo turno acima de 80k",
       "clear": "Limpar",
       "clearConfirm": "Limpar a memória de trabalho? Isso não exclui manuscrito, regras de longo prazo ou histórico.",
       "cleared": "Memória de trabalho limpa.",
@@ -164,6 +221,8 @@
     "forgotPassword": "Esqueceu a senha?",
     "hasAccount": "Já tem conta?",
     "legal": {
+      "agree": "Ao se cadastrar, você concorda com os",
+      "and": "e",
       "consent": "Ao continuar, você concorda com {{terms}}.",
       "consentTerms": "os termos",
       "privacy": "Política de privacidade",
@@ -177,6 +236,12 @@
     "resend": "Reenviar código",
     "sendCode": "Enviar código",
     "signIn": "Entrar",
+    "signOut": {
+      "now": "Sair agora",
+      "pending": "Há {{count}} alterações deste Mac ausentes na nuvem. Se sair agora, ficam aqui e serão enviadas ao entrar novamente nesta conta.",
+      "title": "Sair",
+      "uploadFirst": "Enviar e depois sair"
+    },
     "signUp": "Cadastrar-se",
     "signingIn": "Entrando…",
     "social": {
@@ -268,14 +333,20 @@
   },
   "commentRail": {
     "actions": {
+      "close": "Fechar",
       "reopen": "Reabrir",
       "resolve": "Resolver"
     },
     "card": {
       "emptyComment": "Comentário vazio"
     },
+    "original": {
+      "changed": "Texto alterado · ver original"
+    },
     "snapshot": {
-      "changed": "Excluído/alterado"
+      "changed": "Excluído/alterado",
+      "emptyBlock": "(parágrafo vazio)",
+      "title": "Origem vinculada · instantâneo da criação · {{count}} parágrafos"
     }
   },
   "common": {
@@ -294,6 +365,9 @@
     "untitled": "Sem título",
     "words": "palavras",
     "wordsCount": "{{count}} palavras"
+  },
+  "customModule": {
+    "countOf": "{{name}}: {{count}}"
   },
   "dashboard": {
     "today": {
@@ -321,12 +395,35 @@
       "resting": "Em repouso"
     }
   },
+  "editor_ui": {
+    "bar_add_comment": "Adicionar comentário",
+    "fmt_bold": "Negrito",
+    "fmt_highlight": "Destacar",
+    "fmt_inline_code": "Código em linha",
+    "fmt_italic": "Itálico",
+    "fmt_strike": "Tachado",
+    "fmt_underline": "Sublinhado",
+    "mention_create_entry_prefix": "Criar entrada “",
+    "mention_create_entry_suffix": "”",
+    "slash_bullet_list": "Lista com marcadores",
+    "slash_callout": "Destaque",
+    "slash_code_block": "Bloco de código",
+    "slash_comment": "Comentário",
+    "slash_entry_link": "Link de entrada",
+    "slash_ordered_list": "Lista numerada",
+    "slash_position_link": "Link de posição",
+    "slash_table": "Tabela",
+    "slash_task_list": "Lista de tarefas",
+    "slash_todo": "Tarefa",
+    "table_add_col": "Adicionar coluna",
+    "table_add_row": "Adicionar linha",
+    "table_delete": "Excluir tabela",
+    "table_delete_col": "Excluir coluna",
+    "table_delete_row": "Excluir linha"
+  },
   "elementEditor": {
-    "empty": {
-      "noFacts": "Ainda não há campos. Ao criar um elemento, o Modelo de campos da categoria os preenche."
-    },
-    "sections": {
-      "facts": "Dados"
+    "alerts": {
+      "aliasConflict": "Não é possível adicionar o apelido: “{{name}}” já é usado pelo elemento “{{conflicting}}”."
     }
   },
   "entrySnapshot": {
@@ -340,6 +437,7 @@
     "close": "Fechar",
     "contact": "E-mail para resposta",
     "contactPlaceholder": "Opcional",
+    "contactRequired": "Obrigatório",
     "crash": {
       "emailSubject": "Acompanhamento de falha do Drifting",
       "ignore": "Ignorar",
@@ -391,25 +489,12 @@
     "skip": "Pular apresentação",
     "workspace": {
       "agent": {
-        "body": "Lê, pesquisa e edita o livro inteiro. As alterações são marcadas no texto e podem ser desfeitas pelo histórico.",
-        "closedBody": "O Agent fica na barra lateral direita e pode ler, pesquisar e editar o livro inteiro. Abra aqui.",
         "title": "Agent"
       },
       "create": {
-        "body": "Capítulos, ideias, elementos, linhas narrativas, categorias e materiais são criados aqui.",
         "title": "Novo"
       },
-      "home": {
-        "body": "A porta traz você de volta a esta página; o sino de vento ao lado reúne as notificações.",
-        "title": "Início do projeto"
-      },
-      "panels": {
-        "body": "A estrutura do livro. A barra lateral esquerda pode ser dividida em duas, cada metade com seu próprio painel.",
-        "closedBody": "A estrutura do livro fica na barra lateral esquerda: capítulos, elementos e ideias. Abra aqui.",
-        "title": "Capítulos · Elementos · Ideias"
-      },
       "timeline": {
-        "body": "As linhas narrativas aparecem sob a página, na ordem do livro ou no tempo da história.",
         "title": "Linha do tempo"
       }
     }
@@ -436,16 +521,107 @@
         "unproven_one": "Não dá para confirmar que {{count}} texto é o mais recente; ele está abaixo",
         "unproven_other": "Não dá para confirmar que {{count}} textos são os mais recentes; eles estão abaixo"
       },
+      "differences": {
+        "assets": "Arquivos de recurso não encontrados: {{missing}}; que não batem com o hash registrado: {{mismatched}}. Não foram importados.",
+        "defaults": {
+          "act_binding_not_an_idea": "Atos ligados a um capítulo foram tratados como sem ideia, como na versão 0.1",
+          "act_without_boundary": "Atos sem ponto de início foram tratados como o primeiro ato do livro, como na versão 0.1",
+          "ambiguous_history_template_field": "Dos campos de modelo com o mesmo nome no histórico, só ficou o primeiro",
+          "ambiguous_template_field": "Dos campos com o mesmo nome em um modelo de categoria, só ficou o que a versão 0.1 listava primeiro",
+          "category_layout_incomplete": "Disposições de categoria incompletas foram tratadas como automáticas, como na versão 0.1",
+          "chapter_in_group_dropped": "Os grupos de ideias em capítulos, que a versão 0.1 não usava, não foram trazidos",
+          "chapter_without_book_order": "Capítulos sem ordem no livro foram colocados primeiro, como a versão 0.1 os lê (ordem 0)",
+          "comment_target_missing": "Os comentários sobre o que foi excluído de vez foram mantidos e aparecem sem local",
+          "duplicate_act_boundary": "Atos com o mesmo ponto de início foram importados como estavam, como na versão 0.1",
+          "duplicate_history_value_for_template_field": "No histórico de instantâneos, de vários valores com o mesmo nome de campo, o primeiro foi para o campo e o resto ficou como chaves e valores",
+          "duplicate_value_for_template_field": "De vários valores com o mesmo nome de campo, o primeiro foi para o campo e o resto ficou como chaves e valores da própria entrada",
+          "element_missing_category": "Elementos sem categoria (ou cuja categoria foi excluída) foram para “未分类” em “要素”, como na versão 0.1",
+          "entity_link_dropped": "Links que não apontam para nenhuma entrada foram removidos; as palavras ficam",
+          "fallback": "Importado como estava; consta no registro da importação",
+          "history_preview_missing": "O histórico de instantâneos sem pré-visualização não pôde ser recuperado e foi ignorado",
+          "history_preview_unreadable": "O histórico de instantâneos com pré-visualização ilegível não pôde ser recuperado e foi ignorado",
+          "idea_group_missing": "Ideias cujo grupo não existe mais ficaram no nível mais externo das ideias, como na versão 0.1",
+          "idea_has_legacy_book_order": "A ordem no livro das ideias, que a versão 0.1 não usava, não foi trazida",
+          "incompatible_history_node_status": "Status de escrita do histórico que não combinavam com o tipo não foram reproduzidos",
+          "incompatible_source_node_status": "Status de escrita que não combinavam com o tipo viraram o status padrão desse tipo, como a versão 0.1 mostrava",
+          "membership_target_missing": "Vínculos com um capítulo ou linha narrativa que não existe mais não tinham onde ficar e não foram trazidos",
+          "membership_target_trashed": "Os vínculos com linhas narrativas excluídas foram mantidos; ao restaurar a linha, os capítulos voltam com ela",
+          "multiple_primary_memberships": "Onde havia várias linhas narrativas principais, ficou a última, como na versão 0.1; as outras continuam sendo linhas narrativas",
+          "orphan_history_source": "O histórico de instantâneos do que foi excluído de vez foi ignorado",
+          "pin_binding_missing_idea": "Pinos de tempo cuja ideia não existe mais ou está em excluídos recentemente foram mantidos, sem vínculo",
+          "plot_grid_position_key_regenerated": "As chaves de posição quebradas do planejador de enredo foram recriadas na ordem da versão 0.1",
+          "source_tree_cycle": "Grupos e pastas de materiais que eram superiores um do outro foram separados no de menor id e foram para o nível mais externo",
+          "source_tree_missing_parent": "Grupos e pastas de materiais cujo nível superior não existe mais foram para o nível mais externo, como na versão 0.1",
+          "unknown_node_kind": "Capítulos de um tipo que a versão 0.1 não reconhecia foram importados como ideias, como na versão 0.1",
+          "unreadable_history_metadata": "Títulos e outros campos ilegíveis do histórico de instantâneos não foram reproduzidos; as versões do texto foram mantidas",
+          "unreadable_source_aliases": "Das listas de apelidos ilegíveis ficou só o que pôde ser lido",
+          "unreadable_source_kv_projection": "As ordens de campos que não puderam ser lidas foram organizadas pela data de criação",
+          "unreadable_source_template": "Modelos de texto ilegíveis não viraram modelos; o original fica no catálogo do livro",
+          "unsupported_table_cell_content": "Listas, títulos e afins dentro das células mantiveram só o texto",
+          "unsupported_table_cell_mark": "A formatação das células que a nova versão não reconhece foi removida; as palavras ficam",
+          "writing_day_duplicate": "Várias linhas de dias de escrita do mesmo dispositivo e dia foram somadas, como no mapa de atividade da versão 0.1",
+          "writing_day_invalid": "Dias de escrita cuja data ou dispositivo não pôde ser lido não tinham onde ficar e não foram trazidos"
+        },
+        "lossy": {
+          "act_binding_kept_existing_placement": "As ideias ligadas a um ato já tinham posição na visualização padrão da linha do tempo; ela foi mantida e não substituída pelo intervalo do ato",
+          "act_binding_shared_idea_split": "Uma ideia estava ligada a vários atos: o primeiro ato mantém a ideia, e cada um dos outros ganhou uma nova entrada com o mesmo nome em “幕”",
+          "align_unsupported": "O texto justificado foi importado alinhado à esquerda",
+          "built_in_relation_type_dropped": "O tipo integrado “Associação” não foi importado",
+          "comment_action_dropped": "As ações do {{product}} descontinuado em comentários (aceitar / recusar) não são mais importadas",
+          "comment_priority_dropped": "A prioridade dos comentários não foi importada (os comentários não têm mais prioridade)",
+          "entity_link_same_target_overlap": "Quando dois links para o mesmo destino cobriam trechos diferentes do mesmo texto, o último foi mantido",
+          "entity_link_to_asset_kept_as_text": "Os links do texto para materiais de imagem ou PDF sem arquivo não tinham para onde apontar e viraram texto comum; cada um está listado abaixo",
+          "formatting_kept_as_text": "A formatação de comentários, patches ou descrições de materiais foi importada como texto simples; o original está no registro da importação",
+          "heading_or_indent_clamped": "Níveis de título ou recuos fora do intervalo foram ajustados para H1–H3 e 0–8",
+          "list_item_extra_paragraph": "Um item de lista tinha vários parágrafos; na nova versão, cada parágrafo é um item",
+          "material_embed_dropped": "Materiais incorporados cujo material não foi encontrado foram importados como parágrafos vazios",
+          "ordered_list_start": "O número inicial das listas numeradas não foi mantido",
+          "relation_comment_end_dropped": "As relações com um comentário em uma ponta não foram importadas",
+          "relation_image_end_dropped": "As relações com uma imagem em uma ponta não foram importadas",
+          "relation_missing_entry_dropped": "As relações com uma ponta que não existe mais não foram importadas",
+          "relation_other_end_dropped": "As relações com outro tipo de material em uma ponta não foram importadas",
+          "relation_patch_end_dropped": "As relações com um patch em uma ponta não foram importadas",
+          "relation_pdf_end_dropped": "As relações com um PDF em uma ponta não foram importadas",
+          "relation_self_end_dropped": "As relações cujas duas pontas são a mesma coisa não foram importadas",
+          "relation_todo_end_dropped": "As relações com uma tarefa em uma ponta não foram importadas",
+          "table_cell_marks": "A formatação do texto nas células de tabela não foi mantida (na nova versão as células guardam só texto)",
+          "table_cell_paragraphs_joined": "Os parágrafos de uma célula foram unidos em um só, separados por quebras de linha",
+          "table_cell_span": "As células mescladas e a largura das colunas não foram mantidas",
+          "table_header_cell": "As células de cabeçalho das tabelas foram importadas como células comuns",
+          "task_status_follows_tick": "Quando o status da tarefa de um item de lista não batia com a marcação, valeu a marcação; cada caso está listado abaixo",
+          "task_todo_link_replaced_by_projection": "Os itens de lista não ligam mais a uma tarefa separada da versão 0.1; mantêm a própria marcação e viram comentários de lista",
+          "template_unreadable": "Modelos que não puderam ser lidos não foram importados (os campos antigos ficaram como estavam)",
+          "unknown_block": "Tipos de parágrafo que a nova versão não reconhece foram importados como parágrafos comuns",
+          "unknown_inline": "Objetos em linha que a nova versão não reconhece foram tirados do texto e registrados como estavam no registro da importação",
+          "unknown_mark": "Formatação de texto que a nova versão não reconhece: o texto foi mantido e a formatação, removida"
+        },
+        "lossy_dialog": {
+          "entity_link_to_asset_kept_as_text": "Os links do texto para materiais de imagem ou PDF sem arquivo não tinham para onde apontar e viraram texto comum",
+          "task_status_follows_tick": "Quando o status da tarefa de um item de lista não batia com a marcação, valeu a marcação"
+        },
+        "material": {
+          "empty_folder": "Pasta de materiais vazia “{{name}}”",
+          "unimported_folder": "Pasta de materiais “{{name}}”, da qual nenhum material foi trazido",
+          "unknown_kind": "Material de tipo desconhecido ({{kind}}) “{{name}}”",
+          "without_file": "Material sem arquivo “{{name}}”"
+        },
+        "materials_heading": "Materiais da versão 0.1 que não foram trazidos"
+      },
       "notice": {
         "carry_on": "Retomar importação",
         "unfinished": "“{{name}}” não terminou de ser importado"
       },
+      "refused": {
+        "account_has_books": "Esta conta já tem livros; basta sincronizar."
+      },
       "summary": {
-        "account_libraries_left_one": "{{count}} biblioteca de conta na pasta espera pelas contas",
-        "account_libraries_left_other": "{{count}} bibliotecas de conta na pasta esperam pelas contas",
+        "account_libraries_left_one": "{{count}} biblioteca de conta na pasta não foi importada",
+        "account_libraries_left_other": "{{count}} bibliotecas de conta na pasta não foram importadas",
         "already_imported": "Já importado neste dispositivo; ignorado",
         "already_in_library": "Já está na biblioteca; mantido como está",
         "carries_on": "Não terminou; importe esta biblioteca de novo para continuar",
+        "differences_one": "{{count}} local não está exatamente como na versão 0.1",
+        "differences_other": "{{count}} locais não estão exatamente como na versão 0.1",
         "from_caches_one": "{{count}} texto veio do cache e pode estar sem os últimos segundos",
         "from_caches_other": "{{count}} textos vieram do cache e podem estar sem os últimos segundos"
       }
@@ -455,7 +631,7 @@
       "pending": "Opções de mapeamento necessárias antes da importação",
       "start": "Importar para nova biblioteca",
       "switching": "Abrindo a biblioteca concluída",
-      "title": "Reimportar para nova biblioteca"
+      "title": "Importar para nova biblioteca"
     }
   },
   "importDialog": {
@@ -516,6 +692,9 @@
     "valuePlaceholder": "Conteúdo"
   },
   "leftSidebar": {
+    "actions": {
+      "collapseAll": "Expandir ou recolher tudo"
+    },
     "groups": {
       "driftCount_many": "{{count}} ideias",
       "driftCount_one": "{{count}} ideia",
@@ -525,6 +704,21 @@
       "close": "Fechar barra esquerda",
       "open": "Abrir barra esquerda"
     }
+  },
+  "libraryOpenFailed": {
+    "cause": {
+      "damaged": "O arquivo da biblioteca está danificado. Envie feedback e não apague esta pasta ainda.",
+      "diskFull": "O disco está cheio. Libere algum espaço e abra o Drifting de novo.",
+      "newer": "Uma versão mais recente do Drifting abriu esta biblioteca. Atualize o Drifting primeiro.",
+      "noPermission": "O Drifting não consegue ler nem gravar nesta pasta. Verifique as permissões dela.",
+      "unknown": "Envie feedback.",
+      "upgradeUnfinished": "Esta versão não conseguiu atualizá-la. Use a versão anterior do Drifting por enquanto e envie feedback.",
+      "upgradedUnopenable": "A biblioteca atualizada não abre. Envie feedback."
+    },
+    "feedbackMessage": "{{title}} ({{code}})",
+    "keptBeforeUpgrade": "Uma cópia da biblioteca de antes da atualização foi guardada.",
+    "title": "Não foi possível abrir a biblioteca",
+    "unchanged": "A biblioteca não foi alterada."
   },
   "manuscriptExport": {
     "author": "Autor",
@@ -546,6 +740,8 @@
     "retry": "Tentar novamente",
     "saved": "Exportado",
     "scope": "Escopo",
+    "selectAll": "Selecionar tudo",
+    "selectNone": "Desmarcar tudo",
     "title": "Exportar manuscrito",
     "untitledAct": "Ato sem título"
   },
@@ -553,7 +749,6 @@
     "choose": "Escolher pasta…",
     "chosen": "Pasta escolhida",
     "continue": "Continuar",
-    "intro": "Cada projeto mantém uma cópia Markdown na pasta que você escolher. Edite capítulos e ideias em qualquer editor e as alterações serão mescladas no Drifting.",
     "title": "Onde colocar a pasta Markdown?"
   },
   "markdownShare": {
@@ -589,6 +784,9 @@
       "addSnippetBody": "Escreva nesta nota…"
     },
     "error": {
+      "codecStore": "Obter na Microsoft Store",
+      "codecUnavailable": "Este PC não tem o codec para imagens {{format}}. Instale-o pela Microsoft Store e importe de novo.",
+      "fileTooLarge": "O arquivo excede o limite de {{maxSizeMiB}} MiB; o Drifting não pode copiá-lo para a biblioteca local.",
       "openFile": "Não foi possível abrir o arquivo: {{error}}",
       "pickFailed": "Não foi possível importar o arquivo: {{error}}"
     },
@@ -608,6 +806,24 @@
       "renderPdfFailed": "Não é possível renderizar o PDF"
     }
   },
+  "mirrorV5": {
+    "acknowledgePreserved": "Entendi",
+    "contents": "Sumário",
+    "duplicate": "Dois arquivos têm o mesmo drifting-id.",
+    "fieldConflict": "Não foi possível mesclar um campo: ele também foi editado no Drifting ou o valor não pôde ser lido. O Drifting manteve o valor e salvou uma cópia do arquivo.",
+    "identity": "O drifting-id não corresponde a esta entrada e módulo de texto.",
+    "intro": "Cada projeto tem uma pasta Markdown. Ao salvar alterações no texto ou nos campos em outro editor, o Drifting incorpora as mudanças.",
+    "keyCollision": "Uma propriedade inicial tem o mesmo nome de um campo recém-adicionado. O Drifting não vai gravar este arquivo até que um dos dois seja renomeado ou removido.",
+    "lineage": "A entrada ou o texto foi restaurado, mudou de modelo ou foi excluído. As alterações do arquivo não puderam ser incorporadas.",
+    "malformedTable": "Não foi possível ler a tabela. A tabela original permanece no Drifting.",
+    "moved": "Esta versão não sincroniza renomeações nem movimentações de arquivos.",
+    "occupied": "Já existe um arquivo neste caminho.",
+    "offWarning": "O Drifting incorpora as alterações pendentes antes de desativar a pasta. Os arquivos existentes ficam onde estão. Você pode reativá-la em Dados locais.",
+    "owned": "Outra instalação do Drifting usa esta pasta.",
+    "readOnly": "As propriedades somente leitura foram restauradas com os valores do projeto.",
+    "unknownImage": "A imagem não aponta para um arquivo na biblioteca do projeto. A linha foi importada como texto.",
+    "unsafePath": "O Drifting não pôde acessar com segurança este caminho na pasta do projeto."
+  },
   "mobileWorkspace": {
     "editorAccessory": {
       "redo": "Refazer",
@@ -616,6 +832,144 @@
     "projectActions": {
       "deleteFailed": "Não foi possível excluir o projeto. Tente novamente."
     }
+  },
+  "moduleBench": {
+    "adopt": "Guardar em meus módulos",
+    "autoFull": "Como o bloco, esticado",
+    "autoLine": "Os primeiros, numa linha",
+    "blank": "Vazio",
+    "blocks": "Blocos",
+    "dark": "Escuro",
+    "defaultOptions": "A|B|C",
+    "deleteTitle": "Excluir o módulo “{{name}}”?",
+    "dropSketch": "Arraste um esboço ou uma captura de tela",
+    "eachBlock": "Cada bloco",
+    "edit": "Editar",
+    "exportFile": "Exportar (.driftingmodule)",
+    "follow": "Seguir o bloco",
+    "holds": "Conteúdo",
+    "importModule": "Importar módulo",
+    "importModuleFile": "Importar módulo (.driftingmodule)",
+    "kind": {
+      "date": "Data",
+      "entry": "Entrada",
+      "group": "Grupo",
+      "image": "Imagem",
+      "list": "Lista",
+      "longText": "Parágrafo",
+      "multiSelect": "Múltipla escolha",
+      "number": "Número",
+      "select": "Escolha única",
+      "text": "Linha de texto",
+      "toggle": "Caixa de seleção"
+    },
+    "light": "Claro",
+    "looks": "Aparência",
+    "medium": "Médio",
+    "myModule": "Meu módulo",
+    "myModules": "Meus módulos",
+    "narrow": "Estreito",
+    "newModule": "Novo módulo…",
+    "node": {
+      "col": "Coluna",
+      "each": "Cada {{name}}",
+      "grid": "Grade",
+      "mark": "Marca",
+      "row": "Fileira"
+    },
+    "openBench": "Abrir a bancada",
+    "opt": {
+      "arc": "Arco",
+      "arrow": "Seta",
+      "auto": "Auto",
+      "axis": "Eixo",
+      "body": "Corpo",
+      "center": "Centro",
+      "col": "Vertical",
+      "dots": "Pontos",
+      "end": "Fim",
+      "fill": "Preencher",
+      "glassLine": "Vidro",
+      "grid": "Grade",
+      "hairline": "Linha fina",
+      "hug": "Conteúdo",
+      "ink1": "1",
+      "ink2": "2",
+      "ink3": "3",
+      "ink4": "4",
+      "line": "Linha",
+      "mark": "Marca",
+      "mono": "Mono",
+      "none": "Nenhum",
+      "note": "Nota",
+      "number": "Número",
+      "paper": "Papel",
+      "row": "Horizontal",
+      "sandFrame": "Moldura de areia",
+      "sans": "Sans",
+      "serif": "Serifa",
+      "small": "Pequeno",
+      "start": "Início",
+      "stretch": "Esticar",
+      "title": "Título",
+      "wash": "Aguada",
+      "words": "Texto"
+    },
+    "own": "Layout próprio",
+    "prop": {
+      "align": "Alinhar",
+      "bg": "Fundo",
+      "border": "Borda",
+      "deco": "Enfeite",
+      "dir": "Disposição",
+      "font": "Fonte",
+      "gap": "Espaço",
+      "ink": "Tinta",
+      "link": "Ligação",
+      "mark": "Marca",
+      "pad": "Preenchimento",
+      "radius": "Cantos",
+      "sep": "Separação",
+      "show": "Mostrar",
+      "size": "Tamanho",
+      "text": "Texto",
+      "width": "Largura"
+    },
+    "real": "Entrada real",
+    "realOf": "Entrada real · {{name}}",
+    "sample": "Exemplo",
+    "saveAs": "Salvar uma cópia",
+    "size": {
+      "block": "Bloco",
+      "full": "Cheio",
+      "line": "Linha"
+    },
+    "tag": {
+      "across": "horizontal",
+      "count": "contagem",
+      "dots": "pontos",
+      "down": "vertical",
+      "glass": "vidro",
+      "hair": "linha",
+      "mark": "marca",
+      "paper": "papel",
+      "sand": "areia",
+      "wash": "aguada",
+      "words": "texto"
+    },
+    "transfer": {
+      "damaged": "Este arquivo está danificado e não pode ser importado.",
+      "exportFailed": "Não foi possível exportar o módulo. Tente novamente.",
+      "importFailed": "Não foi possível importar o módulo. Tente novamente.",
+      "newer": "Este módulo foi exportado por um Drifting mais recente. Atualize o Drifting primeiro.",
+      "notModule": "Este não é um módulo exportado do Drifting.",
+      "tooLarge": "Este módulo é grande demais para importar."
+    },
+    "untitled": "Módulo sem nome",
+    "usedIn_many": "Meu módulo · em {{count}} projetos",
+    "usedIn_one": "Meu módulo · em {{count}} projeto",
+    "usedIn_other": "Meu módulo · em {{count}} projetos",
+    "wide": "Largo"
   },
   "nodeEditor": {
     "meta": {
@@ -630,19 +984,29 @@
     },
     "clear": "Limpar",
     "cloudSync": {
-      "source": "Sincronização na nuvem"
+      "source": "Sincronização na nuvem",
+      "syncing": "Sincronizando…"
     },
     "crashFollowUp": {
       "source": "Drifting"
     },
     "empty": "Nenhuma notificação",
     "markdownFolder": {
+      "issue": {
+        "empty": "Texto esvaziado; não mesclado, arquivo preservado",
+        "encoding": "Não está em UTF-8; não lido, arquivo preservado",
+        "frontmatter": "Propriedades iniciais malformadas; sem mescla nem sobrescrita até a correção",
+        "too-large": "Grande demais; não lido, arquivo preservado",
+        "unreadable": "Não foi possível ler"
+      },
+      "overlap": "Este parágrafo foi alterado no Drifting e no arquivo.",
       "preserved_many": "{{count}} arquivos editados preservados em .drifting/preserved",
       "preserved_one": "{{count}} arquivo editado preservado em .drifting/preserved",
       "preserved_other": "{{count}} arquivos editados preservados em .drifting/preserved",
       "source": "Pasta Markdown"
     },
     "notice": {
+      "personal": "Mensagem",
       "source": "Aviso"
     },
     "remove": "Remover",
@@ -656,6 +1020,21 @@
       "minutesAgo": "há {{count}} min"
     },
     "title": "Notificações"
+  },
+  "paperSync": {
+    "failing": "Falha na sincronização na nuvem",
+    "notStarted": "Não foi possível iniciar a sincronização",
+    "notStartedDetail": "Seu texto continua salvo neste dispositivo.",
+    "offline": "Offline",
+    "offlineDetail": "Você pode continuar escrevendo localmente.",
+    "openSettings": "Abrir configurações",
+    "quota": "Armazenamento Hosted cheio",
+    "reauth": "Sessão expirada",
+    "reauthDetail": "Entre novamente na mesma conta.",
+    "retry": "Tentar novamente",
+    "retrying": "A sincronização não foi concluída",
+    "retryingDetail": "Seu texto está salvo neste dispositivo. Tentando novamente automaticamente.",
+    "signIn": "Entrar novamente"
   },
   "plotGrid": {
     "addColumnShort": "Coluna",
@@ -705,9 +1084,17 @@
     "title": "Boas-vindas ao Drifting Alpha"
   },
   "projectAgent": {
+    "cardActionLabel": "{{title}}, {{action}}",
     "checkinFailed": "Não foi possível terminar de ler suas alterações recentes: {{error}}",
     "checkinRunning": "O Agent está lendo suas alterações recentes…",
     "dismiss": "Dispensar",
+    "errorBusy": "Outro cartão está sendo aberto",
+    "errorCardUnavailable": "Este cartão não está mais disponível",
+    "errorConnection": "Não foi possível conectar ao modelo",
+    "errorContextCapacity": "Há alterações recentes demais para ler de uma só vez",
+    "errorDisabled": "As sugestões proativas estão desativadas",
+    "errorInvalidResponse": "Não foi possível ler a resposta do modelo",
+    "errorOther": "Ocorreu um erro",
     "openConversation": "Abrir conversa",
     "start": "Entregar ao Agent",
     "startFailed": "Não foi possível iniciar: {{error}}"
@@ -801,7 +1188,6 @@
       "goal": "{{pct}}% · meta {{target}} palavras",
       "importing": "Importando",
       "moveToTrash": "Mover para excluídos recentemente",
-      "newCardSub": "Comece com uma página em branco",
       "open": "Abrir “{{name}}”",
       "progress": "Progresso",
       "recent": "Últimos 30 dias",
@@ -872,12 +1258,16 @@
     "bookOn": "Ativado",
     "bookWordTarget": "Livro {{words}} palavras",
     "builtin": "Integrado",
+    "createProjectFailed": "Não foi possível criar o projeto. Tente novamente.",
     "deleteTitle": "Excluir o modelo “{{name}}”?",
     "description": "Descrição",
     "exportFile": "Exportar (.driftingtemplate)",
     "leftRail": "Barra lateral esquerda",
     "myTemplates": "Meus modelos",
+    "openFailed": "Não foi possível abrir este modelo.",
     "overwrite": "Substituir…",
+    "readProjectFailed": "Não foi possível ler este projeto.",
+    "saveFailed": "Não foi possível salvar como modelo. Tente novamente.",
     "structure": "Estrutura",
     "timePins": "Pinos de tempo"
   },
@@ -893,6 +1283,12 @@
       "storyline": "Linha narrativa"
     }
   },
+  "relationGraph": {
+    "create": "Criar",
+    "name": "Nome da relação",
+    "relations": "Relações",
+    "title": "Criar relação"
+  },
   "relationTypes": {
     "description": "Descrição"
   },
@@ -902,10 +1298,15 @@
     "filters": {
       "all": "Ambos"
     },
+    "groupBy": {
+      "flat": "Nenhum",
+      "target": "Por localização"
+    },
     "groups": {
       "deleted": "Excluídos",
       "floating": "Não vinculados"
     },
+    "newComment": "Novo comentário",
     "scopes": {
       "current": "Atual"
     },
@@ -914,7 +1315,6 @@
   "rightSidebar": {
     "kickers": {
       "library": "Projeto · Biblioteca",
-      "review": "Projeto · Revisão",
       "stats": {
         "element": "Este elemento · estatísticas",
         "material": "Este material · Detalhes",
@@ -923,17 +1323,37 @@
       }
     },
     "stats": {
+      "averagePerChapter": "Média por capítulo",
+      "bookOverview": "Visão do livro",
+      "chapterLengthRhythm": "Ritmo da extensão dos capítulos",
+      "completion": "Conclusão",
+      "created": "Criado",
       "dialogueRatio": "Proporção de diálogo",
+      "dimensions": "Dimensões",
+      "discardedParen": " (descartados {{count}})",
+      "embeddedMaterials": "Materiais incorporados",
+      "fileSize": "Tamanho",
+      "fileType": "Tipo",
+      "longestWithWords": "Mais longo · {{title}} ({{words}} palavras)",
+      "materialCoordinates": "Material",
+      "materialFile": "Arquivo",
       "name": "Nome",
+      "openComments": "Comentários e tarefas pendentes",
       "paragraphSentence": "Parágrafos / frases",
       "paragraphSentenceValue": "{{paragraphs}} parágrafos · {{sentences}} frases",
       "recent": "Recente",
+      "references": "Referências",
+      "shortestWithWords": "Mais curto · {{title}} ({{words}} palavras)",
       "snapshotButton": "Snapshots do histórico…",
+      "statusCount": "{{status}} {{count}} capítulos",
       "storyline": "Linha narrativa",
+      "thisChapterElements": "Elementos deste capítulo",
+      "unappearedElements": "Elementos sem aparições",
       "updated": "Atualizado",
       "wordRhythm": "Palavras · ritmo",
       "wordsValue": "{{count}} palavras",
-      "writingProgress": "Progresso da escrita"
+      "writingProgress": "Progresso da escrita",
+      "writtenTarget": "Escrito / meta"
     },
     "status": {
       "draft": "Rascunho"
@@ -957,6 +1377,7 @@
       "emailTeam": "Enviar e-mail à equipe",
       "engine": "Motor",
       "feedback": "Feedback…",
+      "fonts": "Fontes",
       "knownIssues": "Problemas conhecidos",
       "knownIssuesDesc": "Limitações conhecidas da versão Alpha atual",
       "license": "Licença do cliente",
@@ -977,6 +1398,14 @@
       "viewSource": "Ver código-fonte",
       "writeEmail": "Escrever e-mail"
     },
+    "account": {
+      "export_all": "Exportar Markdown com relações",
+      "export_all_btn": "Exportar ZIP de Markdown",
+      "export_all_desc": "Exporta todos os projetos desta biblioteca local com capítulos, ideias, elementos, comentários, notas de pesquisa e links wiki bidirecionais. Não inclui imagens nem PDFs. O arquivo Markdown não pode ser importado de volta no Drifting.",
+      "export_done": "{{count}} documentos Markdown exportados.",
+      "export_failed": "Falha ao exportar: {{error}}",
+      "exporting": "Exportando…"
+    },
     "agent": {
       "chatConfigDesc": "Escolha provedor, modelo e esforço de raciocínio no menu do campo do Agent à direita. Gerencie chaves e assinatura ChatGPT em Modelos e API.",
       "effortOptions": {
@@ -994,6 +1423,7 @@
         "args": "Argumentos (um por linha)",
         "command": "Caminho absoluto do executável",
         "cwd": "Diretório de trabalho absoluto (opcional)",
+        "deleteConfirm": "Excluir o servidor MCP “{{name}}”? As permissões persistentes também serão revogadas.",
         "disable": "Desativar",
         "editTitle": "Editar servidor MCP",
         "empty": "Este projeto não tem servidores MCP.",
@@ -1003,6 +1433,7 @@
         "noProject": "Abra um projeto para configurar MCP.",
         "notChecked": "Ainda não conectado",
         "policy": {
+          "askWrite": "Escrita · perguntar",
           "disabled": "Desativado"
         },
         "publicEnv": "Ambiente público (NAME=value por linha)",
@@ -1045,7 +1476,34 @@
       "unlimited": "Ilimitado",
       "unlimitedHint": "Sem limite não define um máximo de chamadas ao modelo. Você pode interromper o turno manualmente."
     },
+    "agentMemory": {
+      "title": "Memória do projeto"
+    },
+    "agentUsage": {
+      "all": "Todo o período",
+      "clearConfirm": "Limpar todo o histórico? Isso removerá {{count}} conversas do Agent deste projeto.",
+      "clearHistory": "Limpar histórico",
+      "conversationsTurns": "Conversas / turnos",
+      "deleteConversation": "Excluir esta conversa",
+      "history": "Histórico de conversas",
+      "historyDesc": "Todas as conversas do Agent deste projeto. A exclusão é recuperável e sincroniza com o histórico à direita sem afetar outros projetos.",
+      "month": "Este mês",
+      "noHistory": "Ainda não há conversas. Envie uma mensagem ao Agent para começar.",
+      "noProjectHistory": "Abra um projeto para gerenciar o histórico de conversas.",
+      "noProjectUsage": "Abra um projeto para ver o uso do Agent.",
+      "tokenCard": "Tokens · {{scope}}",
+      "untitled": "Sem título",
+      "usage": "Uso",
+      "usageDesc": "Tokens usados pelo Agent neste projeto, registrados a cada turno retornado; a entrada inclui leituras de cache. Veja este mês ou todo o período."
+    },
     "appearance": {
+      "accent": "Cor de destaque",
+      "accent_color": "Destaque da interface",
+      "accent_color_desc": "Usada em botões, foco e estados ativos sem alterar o cursor do editor.",
+      "accent_reset": "Restaurar padrão",
+      "agent_edit_reveal": "Animação das alterações",
+      "agent_edit_reveal_desc": "Revela caractere por caractere as edições do Agent em textos e campos e as alterações de capítulos e ideias feitas em outro editor. Desative para mostrar tudo imediatamente; as marcas de alterações não lidas permanecem.",
+      "animations": "Animações e transições",
       "backdrop": "Plano de fundo",
       "dark": "Escuro",
       "guides": "Guias",
@@ -1104,9 +1562,51 @@
       "auto_element_link_desc": "Reconhece nomes de elementos existentes ao digitar e cria links para suas páginas.",
       "auto_immersive": "Escrita imersiva ao digitar",
       "auto_immersive_desc": "Ao escrever no texto, as barras laterais e as ferramentas se recolhem; pressione Esc ou clique fora do texto para trazê-las de volta.",
+      "caret_color": "Cor do cursor",
+      "caret_color_desc": "Escolha a cor do cursor de inserção de texto.",
+      "entity_link_band_style": "Estilo de faixa dos links",
+      "entity_link_band_style_desc": "Use uma faixa suave contínua ou uma linha de pequenos pontos abaixo do texto.",
+      "entity_link_band_style_dots": "Pontos finos",
+      "entity_link_band_style_wash": "Faixa contínua",
+      "entity_link_highlight": "Tratamento do destaque de links",
+      "entity_link_highlight_band": "Faixa colorida",
+      "entity_link_highlight_both": "Ambos",
+      "entity_link_highlight_desc": "Destaque links com faixa, texto colorido ou ambos. Também se aplica ao passar o mouse.",
+      "entity_link_highlight_text": "Cor do texto",
+      "entity_link_kind_category": "Categoria",
+      "entity_link_kind_chapter": "Capítulo",
+      "entity_link_kind_drift": "Ideia",
+      "entity_link_kind_element": "Elemento",
+      "entity_link_kind_patch": "Evolução",
+      "entity_link_kind_storyline": "Linha narrativa",
+      "entity_link_style": "Destaque de links de entidades",
+      "entity_link_style_contextual": "Por vínculo",
+      "entity_link_style_desc": "Use cores por vínculo, uma cor por tipo de entidade, cores do vínculo apenas ao passar o mouse ou texto na cor normal com uma faixa.",
+      "entity_link_style_hover": "Só ao passar o mouse",
+      "entity_link_style_kind": "Por tipo",
+      "entity_link_style_prose": "Texto",
       "flow": "Fluxo de escrita",
+      "font_error_empty": "Este arquivo de fonte está vazio.",
+      "font_error_format": "Apenas arquivos TTF, OTF, WOFF e WOFF2 são aceitos.",
+      "font_error_invalid": "Não foi possível decodificar o arquivo. Escolha uma fonte regular ou variável válida.",
+      "font_error_size": "O arquivo de fonte deve ter no máximo 64 MB.",
+      "font_import": "Importar fonte",
+      "font_import_done": "A fonte foi salva neste dispositivo e aplicada ao conteúdo escrito.",
+      "font_import_help": "Aceita fontes regulares ou variáveis TTF, OTF, WOFF e WOFF2 de até 64 MB.",
+      "font_remove": "Remover",
+      "font_remove_done": "A cópia da fonte armazenada pelo aplicativo foi removida.",
+      "font_replace": "Substituir",
+      "font_scope_desc": "Aplica-se ao texto, títulos, resumos, textos longos de entidades, campos, alterações, referências e prévia tipográfica. Interface, barras laterais, diálogos e cartões usam a fonte sem serifa comum. A escolha é local e não integra o conteúdo sincronizado pelo SyncEngine.",
       "font_size": "Tamanho da fonte",
       "font_size_desc": "Só afeta o editor; a exportação não muda.",
+      "font_source": "Fonte do conteúdo",
+      "font_system_custom": "Fonte do sistema",
+      "font_system_manual_placeholder": "Por exemplo: Charter",
+      "font_system_mono": "Monoespaçada do sistema",
+      "font_system_placeholder": "Escolher fonte do sistema",
+      "font_system_sans": "Sem serifa do sistema",
+      "font_system_serif": "Serifada do sistema",
+      "font_use": "Usar",
       "indent": "Recuo de parágrafo",
       "indent_desc": "Somente no editor. A exportação tem configurações próprias.",
       "indent_none": "Nenhum",
@@ -1123,6 +1623,12 @@
       "preview_p1": "O silêncio se espalhou entre eles como a maré sobre a pedra. Por fim ela falou, a voz quase levada pelo vento, chegando a um ponto em que ele mal conseguia ouvi-la.",
       "preview_p2": "“Você vai voltar?” Ele não respondeu de imediato. Observou o sol afundar no mar e só depois de muito tempo assentiu, sem saber se aquilo era promessa ou compaixão.",
       "reset_style": "Restaurar estilo recomendado",
+      "tab_indent": "Recuo com Tab",
+      "tab_indent_desc": "Largura de cada nível de recuo com Tab; Shift+Tab diminui o recuo.",
+      "text_wrap": "Quebra de linha",
+      "text_wrap_desc": "Estável preenche cada linha e mantém quebras anteriores ao editar adiante. Equilibrado ajusta o parágrafo inteiro. Aplica-se imediatamente e fica salvo neste dispositivo.",
+      "text_wrap_pretty": "Equilibrado",
+      "text_wrap_stable": "Estável",
       "typesetting": "Diagramação",
       "typewriter_mode": "Modo máquina de escrever",
       "typewriter_mode_desc": "Mantém a linha ativa numa posição fixa ao digitar ou mover o cursor. Somente no editor.",
@@ -1158,18 +1664,37 @@
       "connect_errors": {
         "cancelled": "Cancelado."
       },
+      "crop_confirm": "Usar este avatar",
+      "crop_description": "Arraste a imagem ou use as setas para posicioná-la e depois ajuste o zoom.",
+      "crop_title": "Ajustar avatar",
+      "crop_zoom": "Zoom",
       "current_password": "Senha atual",
       "description": "Seu texto é salvo primeiro neste dispositivo. Conecte uma conta para sincronizar projetos entre seus dispositivos.",
+      "disconnect": "Desconectar sincronização",
+      "disconnect_anyway": "Desconectar mesmo assim",
+      "disconnect_description": "Envia as alterações que só existem neste Mac e então desconecta. Projetos locais e cópias na nuvem são mantidos.",
+      "disconnect_now": "Desconectar agora",
+      "disconnect_unuploaded": "{{count}} alterações não foram enviadas. Após desconectar, ficarão apenas neste Mac.",
       "display_name": "Nome de exibição",
+      "enabled": "Sincronização Hosted conectada",
+      "last_synced": "Última sincronização concluída: {{time}}",
+      "library_switch_failed": "Não foi possível trocar de biblioteca",
       "new_password": "Nova senha",
       "no_account": "Não conectado",
+      "not_started": "Não foi possível iniciar a sincronização. Seu texto está salvo aqui; reabra o Drifting para tentar novamente.",
       "password_description": "De 8 a 128 caracteres.",
       "password_saved": "Senha alterada. Outros dispositivos precisam entrar novamente.",
       "password_sessions": "Alterar a senha desconecta outros dispositivos. Este continua conectado.",
       "password_title": "Senha",
+      "pause": "Pausar",
+      "paused": "Sincronização pausada",
+      "pending": "Sincronizando ou aguardando a conclusão.",
       "profile_saved": "Perfil salvo.",
       "profile_title": "Perfil",
+      "quota_blocked": "Hosted está cheio e um anexo não pôde ser enviado, impedindo a continuação da sincronização. Exclua anexos ou projetos desnecessários para retomar. O conteúdo local não é afetado.",
       "remove_avatar": "Remover",
+      "resume": "Retomar",
+      "retrying": "A sincronização não foi concluída. Seu texto está salvo localmente; tentando novamente automaticamente.",
       "save_profile": "Salvar perfil",
       "session": {
         "checking": "Verificando conta…",
@@ -1180,6 +1705,10 @@
       },
       "sign_in": "Entrar / Cadastrar-se",
       "sign_out": "Sair",
+      "storage": "Armazenamento Hosted",
+      "storage_description": "{{used}} de {{quota}} usados. Anexos contam; texto e estrutura não têm limite.",
+      "sync_now": "Sincronizar agora",
+      "sync_title": "Sincronização Hosted",
       "title": "Conta e sincronização Hosted",
       "working": "Em andamento…"
     },
@@ -1253,6 +1782,7 @@
       "diagnosticsCopied": "Resumo de diagnóstico sem dados sensíveis copiado.",
       "diagnosticsCopyFailed": "Não foi possível escrever na área de transferência. A permissão pode estar indisponível.",
       "diagnosticsDesc": "Copia versão, plataforma, disponibilidade de funções, contagens e categorias de erros de sincronização e status de atualização. Sem manuscrito, credenciais, identificadores de projeto ou caminhos absolutos; nunca é enviado automaticamente.",
+      "fullPolicy": "Ver política de privacidade completa",
       "noteLocal": "Esta compilação nunca contata um servidor Drifting; seu trabalho fica neste dispositivo. IA e transcrição vão diretamente ao provedor escolhido, sob os termos de dados e treinamento dele. Extensões MCP remotas adicionadas também usam a rede."
     },
     "rail": {
@@ -1290,14 +1820,30 @@
         "restoring": "Restaurando…",
         "summary": "{{projects}} projetos, {{assets}} arquivos de recursos, {{size}}."
       },
+      "import_files": "Importar",
+      "import_files_desc": "De Word (.docx), Markdown ou texto simples.",
       "local_data": "Dados locais",
       "local_sub": "Sem conta Drifting ou nuvem hospedada. Exporte uma cópia legível quando quiser.",
       "local_title": "Seu trabalho fica neste dispositivo.",
       "projection": {
-        "turnOff": "Desativar pasta Markdown"
-      }
+        "allProjects": "Todos os projetos",
+        "allProjectsUnset": "Todos os projetos · Nenhum local escolhido",
+        "choose": "Escolher pasta",
+        "copied": "Caminho copiado",
+        "copy": "Copiar caminho",
+        "error": "Falha na atualização",
+        "offHint": "Desativada: não grava Markdown nem mescla edições externas. Os arquivos existentes permanecem.",
+        "offTitle": "Desativar a pasta Markdown?",
+        "pending": "Atualizando",
+        "ready": "Atualizado",
+        "refresh": "Atualizar agora",
+        "reveal": "Mostrar no Finder",
+        "title": "Pasta Markdown",
+        "turnOff": "Desativar pasta Markdown",
+        "turnOn": "Ativar"
+      },
+      "select_file": "Escolher arquivo…"
     },
-    "title": "Configurações",
     "update": {
       "channel_desc": "Apple Silicon · macOS 13 ou posterior",
       "check": "Nova versão",
@@ -1320,6 +1866,49 @@
       "server_error": "O serviço de atualização está com problema agora. Tente mais tarde; esta versão continua funcionando.",
       "unavailable": "Esta compilação não tem chave de assinatura do atualizador e não pode buscar atualizações. Versões baixadas do GitHub podem."
     }
+  },
+  "shell_ui": {
+    "add_fact": "Adicionar campo",
+    "back_plain": "Voltar",
+    "empty_book_hint": "Crie uma entrada e escreva texto para ler o livro completo aqui.",
+    "empty_book_title": "Ainda não há texto",
+    "fact_key_placeholder": "Nome (ex.: Subtítulo, Gênero)",
+    "fact_value_placeholder": "Valor",
+    "find_results": "Ocorrências",
+    "hosted_purge_note": "Exclui permanentemente deste dispositivo e de todos os dispositivos sincronizados na nuvem.",
+    "hosted_trash_note": "Remove deste dispositivo e da nuvem; recuperável por 30 dias em Excluídos Recentemente.",
+    "menu_about": "Sobre {{app}}",
+    "menu_bring_all_to_front": "Trazer Todas para a Frente",
+    "menu_close_window": "Fechar Janela",
+    "menu_copy": "Copiar",
+    "menu_cut": "Recortar",
+    "menu_edit": "Editar",
+    "menu_hide": "Ocultar {{app}}",
+    "menu_hide_others": "Ocultar Outros",
+    "menu_minimize": "Minimizar",
+    "menu_paste": "Colar",
+    "menu_quit": "Sair do {{app}}",
+    "menu_redo": "Refazer",
+    "menu_select_all": "Selecionar Tudo",
+    "menu_services": "Serviços",
+    "menu_settings": "Ajustes…",
+    "menu_show_all": "Mostrar Tudo",
+    "menu_undo": "Desfazer",
+    "menu_zoom": "Ampliar/Reduzir",
+    "new_entry_plain": "Nova entrada",
+    "open_whole_book": "Ler livro completo",
+    "pick_relation_target": "Conectando de “{{name}}” — clique em outra entrada (Esc para cancelar)",
+    "preparing_samples": "Preparando projetos de exemplo…",
+    "project_facts": "Dados do projeto",
+    "search_hint": "Digite para pesquisar em todo o projeto",
+    "search_placeholder": "Pesquisar títulos, textos, campos e arquivos…",
+    "swap_split": "Trocar painéis divididos",
+    "templates_plain": "Modelos",
+    "toggle_comment_marks": "Mostrar marcas de comentário",
+    "toggle_entity_links": "Links de entradas interativos",
+    "unpin_island": "Desafixar posição",
+    "unsplit": "Fechar divisão",
+    "words_short": "{{count}} p."
   },
   "sidebarLayout": {
     "split": "Restaurar duas colunas"
@@ -1345,20 +1934,15 @@
     "edge": {
       "hideKind": "Ocultar “{{label}}”",
       "showKind": "Mostrar “{{label}}”"
-    }
+    },
+    "spread": "Distribuir"
   },
   "storylineEditor": {
-    "empty": {
-      "noFacts": "Ainda não há campos. Ao criar uma linha narrativa, o Modelo de linha narrativa do início do projeto os preenche."
-    },
     "filters": {
       "all": "Todos"
     },
     "labels": {
       "color": "Cor"
-    },
-    "sections": {
-      "facts": "Dados"
     }
   },
   "superElement": {
@@ -1401,6 +1985,7 @@
       "relayout": "Reorganizar"
     },
     "reset": "Redefinir",
+    "startEdgeFromElement": "Criar relação a partir deste elemento",
     "uncategorized": "Sem categoria",
     "unnamedCategory": "Categoria sem título"
   },
@@ -1419,7 +2004,10 @@
     "color": "Cor",
     "conflict": "O modelo foi alterado em outro lugar",
     "date": "Data",
+    "default_prose": "Modelo de texto padrão",
+    "default_prose_hint": "Copiado para novas entradas criadas a partir deste modelo",
     "default_template": "Modelo padrão",
+    "default_value": "Valor padrão",
     "description": "Descrição",
     "display": "Exibição",
     "entity_ref": "Referência a entrada",
@@ -1440,7 +2028,7 @@
     "kv": "Tabela de chaves e valores",
     "level": "Nível",
     "level_hint": "Quando ativado, permite entradas abaixo",
-    "linkable": "Incluir o nome nos links automáticos",
+    "linkable": "Ao ser criado, seguir os links automáticos deste nível",
     "list": "Lista",
     "long_text": "Texto longo",
     "mark": "Marca",
@@ -1492,22 +2080,18 @@
     "language": "Idioma",
     "localMenu": "Menu da biblioteca local",
     "localStatus": "LOCAL · NESTE DISPOSITIVO",
-    "settings": "Configurações",
     "signOut": "Sair",
     "signingOut": "Saindo…",
     "theme": "Tema",
     "themeDark": "Escuro",
-    "themeDarkShort": "Escuro",
     "themeLight": "Claro",
-    "themeLightShort": "Claro",
-    "themeSystem": "Seguir o sistema",
-    "themeSystemShort": "Sistema"
+    "themeSystem": "Seguir o sistema"
   },
   "v3Levels": {
     "accept": "Aceitar entradas de outros locais",
     "autoLink": "Links automáticos",
+    "autoLinkNameTaken": "Não foi ativado: “{{name}}” já é o nome ou um apelido de “{{other}}”.",
     "collapse": "Recolher {{name}}",
-    "create": "Criar",
     "defaultTemplate": "Modelo padrão",
     "display": "Exibição",
     "expand": "Expandir {{name}}",
@@ -1530,8 +2114,7 @@
     "sourceDefault": "Valor padrão",
     "sourceOverride": "Substituição · {{name}}",
     "sourceTemplate": "Modelo · {{name}} · {{level}}",
-    "thisLevel": "Este nível",
-    "title": "Título"
+    "thisLevel": "Este nível"
   },
   "v3Review": {
     "backToReview": "Voltar à revisão",
@@ -1552,9 +2135,15 @@
     "originTask": "Lista",
     "regionPlace": "Área",
     "regionPlacePaged": "Página {{page}}",
+    "retarget": "Alterar destino…",
+    "sortNewest": "Mais recentes",
+    "sortOldest": "Mais antigos",
+    "sortPosition": "Por posição",
     "statusOpen": "Abertos",
     "statusResolved": "Resolvidos",
+    "unbindTarget": "Desvincular destino",
     "unlocated": "Local original não encontrado",
+    "viewOriginal": "Ver original",
     "wholeFile": "Arquivo inteiro",
     "writeComment": "Escrever comentário"
   },
@@ -1567,9 +2156,9 @@
       "context": "Contexto",
       "editAddress": "Alterar endereço",
       "modelName": "Nome do modelo",
-      "name": "Modelo local",
+      "name": "Serviço personalizado",
+      "needsHttps": "Endereços na internet precisam de https",
       "noToolModels": "Nenhum modelo deste servidor pode usar ferramentas",
-      "notLocal": "Apenas endereços deste computador ou da rede local",
       "unreachable": "Não foi possível conectar a este endereço"
     },
     "providerAnthropic": "Usado pelo Agent.",
@@ -1579,6 +2168,9 @@
     "railAgent": "Agent"
   },
   "v3Shell": {
+    "agent_unread": "Alterações não lidas do Agent",
+    "aliases_add": "Adicionar apelido…",
+    "aliases_remove": "Remover apelido",
     "attachedEntries": "Vinculadas aqui",
     "belongTo": "Associar a",
     "board": "Quadro",
@@ -1589,7 +2181,9 @@
     "editTemplate": "Editar modelo",
     "entries": "Entradas",
     "entryUntemplated": "Entrada",
+    "entry_count": "{{count}} entradas",
     "expandTimeline": "Expandir linha do tempo narrativa",
+    "external_unread": "Alterações externas não lidas",
     "grid": "Grade",
     "hideOutline": "Ocultar sumário",
     "islands": "Ilhas",
@@ -1633,8 +2227,10 @@
     "colorValue": "Valor da cor",
     "deleteView": "Excluir visualização",
     "detachEntry": "Desvincular entrada",
+    "empty_book_view": "Coloque ao menos uma entrada nesta visualização primeiro",
     "laneActions": "Ações da faixa",
     "laneTrack": "Faixa {{name}}",
+    "locate_current": "Localizar entrada atual",
     "members": "{{count}} membros",
     "moveDown": "Mover para baixo",
     "moveUp": "Mover para cima",
@@ -1642,6 +2238,7 @@
     "newEntryInLane": "Nova entrada",
     "newLane": "Nova faixa",
     "newView": "Nova visualização",
+    "pin_color": "Cor",
     "placeEntry": "Posicionar entrada",
     "placementActions": "Ações de posicionamento",
     "removeEntry": "Remover da faixa",
@@ -1650,9 +2247,12 @@
     "renameView": "Renomear visualização",
     "resize": "Ajustar comprimento",
     "ruler": "Régua de escala",
+    "section_create": "Criar",
+    "section_existing": "Adicionar entradas existentes",
     "selectLane": "Selecionar faixa",
     "setActTrack": "Usar como faixa de atos · {{name}}",
     "unsetActTrack": "Voltar para faixa normal · {{name}}",
+    "view_actions": "Ações da visualização",
     "views": "Visualizações"
   },
   "v3Transfer": {
@@ -1667,8 +2267,11 @@
     "alignRight": "Direita",
     "allFolders": "Tudo",
     "clearField": "Limpar",
+    "collapseAll": "Recolher tudo",
     "currentSection": "Atual",
     "empty": "Sem arquivos",
+    "empty_trash": "Esvaziar",
+    "expandAll": "Expandir tudo",
     "fileCount_one": "{{count}} arquivo",
     "fileCount_other": "{{count}} arquivos",
     "findFile": "Buscar arquivo",
@@ -1745,6 +2348,63 @@
     "templateCount": "{{count}} modelos",
     "templateStructure": "Estrutura dos modelos",
     "unusedTemplates": "Modelos não usados"
+  },
+  "v5Relations": {
+    "addEntry": "Adicionar uma entrada",
+    "addRow": "Adicionar uma linha",
+    "deleteRow": "Excluir esta linha",
+    "description": "Descrição",
+    "direction": "Unidirecional ou bidirecional",
+    "duplicatePair": "“{{pair}}” já está em outra linha.",
+    "kinds_one": "{{count}} relação",
+    "kinds_other": "{{count}} relações",
+    "newRelation": "Nova relação",
+    "pairs_one": "{{count}} par",
+    "pairs_other": "{{count}} pares",
+    "removeEntry": "Remover “{{name}}”",
+    "tab": "Relações"
+  },
+  "v5RelationsProse": {
+    "change": "Trocar",
+    "confirm": "Criar",
+    "create": "Relacionar",
+    "direction": "Direção",
+    "otherEntry": "Outra entrada",
+    "relation": "Relação"
+  },
+  "v5Stats": {
+    "childrenAggregate": "Resumo dos itens",
+    "entryCoordinates": "Coordenadas",
+    "groupRhythm": "Ritmo por grupo",
+    "inboundLinks": "Referenciado por",
+    "outboundLinks": "Referências",
+    "projectOverview": "Visão geral do projeto",
+    "templatesTotal": "Modelos",
+    "unreferencedNote": "Ainda não mencionado no texto"
+  },
+  "v5Tour": {
+    "agent": {
+      "body": "Lê, pesquisa e edita o projeto inteiro. As alterações podem ser desfeitas pelo histórico.",
+      "closedBody": "O Agent fica na barra lateral direita e pode ler, pesquisar e editar o projeto inteiro. Abra aqui."
+    },
+    "create": {
+      "body": "O que este projeto pode criar, conforme o modelo de projeto."
+    },
+    "home": {
+      "body": "A porta traz você de volta a esta página; à esquerda ficam todos os projetos, e o sino de vento à direita reúne as notificações."
+    },
+    "moons": {
+      "body": "A lua crescente abre e fecha a barra esquerda; a lua cheia faz ela preencher a coluna do meio, e outro clique a traz de volta. À direita é igual.",
+      "title": "Abrir e preencher"
+    },
+    "tabs": {
+      "body": "As entradas do projeto ficam divididas em abas. A marca no fim da linha adiciona, ordena e remove abas.",
+      "closedBody": "As entradas do projeto ficam na barra lateral esquerda. Abra aqui.",
+      "title": "Barra esquerda"
+    },
+    "timeline": {
+      "body": "Sobe de baixo da página e organiza as entradas vinculadas por visualização."
+    }
   },
   "windowCaption": {
     "close": "Fechar",

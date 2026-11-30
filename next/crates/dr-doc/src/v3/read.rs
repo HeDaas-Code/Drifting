@@ -661,6 +661,7 @@ impl<'a> BookViewV3<'a> {
                         id: TabId::parse(id).ok()?,
                         pos: tf.pos("pos"),
                         mount: Self::read_tab_mount(tf.sub("mount")?)?,
+                        gone_title: tf.opt_string("gone_title").filter(|t| !t.is_empty()),
                     })
                 })
                 .collect(),
@@ -850,6 +851,7 @@ impl<'a> BookViewV3<'a> {
                                 .map(|n| n.max(1) as u32)
                                 .unwrap_or(default_cfg.default_cols),
                             arrangement: c.kind("arrangement"),
+                            module: c.id("module"),
                         },
                         None => ModuleConfig {
                             defs,
@@ -1011,6 +1013,7 @@ impl<'a> BookViewV3<'a> {
             mark: f.opt_string("mark"),
             template: f.id("template"),
             level: f.bool("level").unwrap_or(false),
+            auto_link: f.bool("auto_link").unwrap_or(false),
             overrides,
             fields,
             kv,
@@ -1078,7 +1081,7 @@ impl<'a> BookViewV3<'a> {
     }
 
     /// Structural entry headers keyed by `EntryId`: `id`, `parent`, `title`,
-    /// `template`, `level`, `overrides`, `created_at`, `deleted_at`, and the
+    /// `template`, `level`, `auto_link`, `overrides`, `created_at`, `deleted_at`, and the
     /// alias fields `templates` declare (the only `fields` values decoded);
     /// no `kv:*` or `layout`. Exact for the switch, settings inheritance,
     /// memberships, auto-linking and name keys (`entry_autolink_keys`).
@@ -1149,6 +1152,7 @@ impl<'a> BookViewV3<'a> {
                     mark: None,
                     template,
                     level: h.level,
+                    auto_link: h.auto_link,
                     overrides,
                     fields,
                     kv: BTreeMap::new(),
@@ -1168,6 +1172,60 @@ impl<'a> BookViewV3<'a> {
     /// [`Self::entry_headers_with`] this book's own templates.
     pub fn entry_headers(&self) -> BTreeMap<EntryId, Entry> {
         self.entry_headers_with(&self.templates_map())
+    }
+
+    /// Every entry's own 「自动链接」 and whether it is out of Recently
+    /// Deleted, `(auto_link, live)`, read from the entry tree's node
+    /// metadata alone (no entry is decoded): what a workspace compares
+    /// between two commits to see which switches went on (`kernel-v5.md`
+    /// §16). A node a concurrent creation copied counts once, as the copy
+    /// [`Self::entries_raw`] keeps.
+    pub fn auto_link_switches(&self) -> BTreeMap<EntryId, (bool, bool)> {
+        let tree = self.tree(book_v3::ENTRIES);
+        let mut nodes = tree.get_nodes(false);
+        nodes.sort_by_key(|n| n.id);
+        let mut out = BTreeMap::new();
+        for n in nodes {
+            let Ok(meta) = tree.get_meta(n.id) else {
+                continue;
+            };
+            let Some(loro::ValueOrContainer::Value(LoroValue::String(id))) = meta.get("id") else {
+                continue;
+            };
+            let Ok(id) = EntryId::parse(id.as_str()) else {
+                continue;
+            };
+            out.entry(id).or_insert_with(|| {
+                let on = matches!(
+                    meta.get("auto_link"),
+                    Some(loro::ValueOrContainer::Value(LoroValue::Bool(true)))
+                );
+                let trashed = matches!(
+                    meta.get("deleted_at"),
+                    Some(loro::ValueOrContainer::Value(
+                        LoroValue::I64(_) | LoroValue::Double(_)
+                    ))
+                );
+                (on, !trashed)
+            });
+        }
+        out
+    }
+
+    /// Snapshot of every entry's auto-link switch, liveness, title, and aliases.
+    /// Used by the workspace to detect switches turned on as well as newly
+    /// created, restored, renamed, or newly aliased auto-linked entries.
+    pub fn auto_link_tracks(&self) -> BTreeMap<EntryId, (bool, bool, String, Vec<String>)> {
+        let templates = self.templates_map();
+        let mut out = BTreeMap::new();
+        for e in self.entries_raw() {
+            let aliases: Vec<String> = e.aliases(&templates).into_iter().collect();
+            out.insert(
+                e.id.clone(),
+                (e.auto_link, !e.is_trashed(), e.title.clone(), aliases),
+            );
+        }
+        out
     }
 
     /// What the structural invariants look at, in one read: the entry
@@ -1645,15 +1703,35 @@ impl<'a> BookViewV3<'a> {
         Some(relation)
     }
 
+    /// Linked text as readers show it: a link to a live entry under its
+    /// current title; a link to an entry in Recently Deleted or gone, and an
+    /// automatic link to an entry whose own 「自动链接」 is off, as the text
+    /// it was saved with (`kernel-v5.md` §16, §19). Whether the author's
+    /// setting shows automatic links at all is the surface's
+    /// ([`LinkedText`]'s `manual`).
     pub fn resolve_linked_text(&self, text: &LinkedText) -> LinkedText {
         if text.links.is_empty() {
             return text.clone();
         }
         let tree = self.tree(book_v3::ENTRIES);
-        text.with_titles(|id| {
+        let state = |id: &EntryId| {
             let node = forest_node(&tree, id.as_str())?;
             let f = F(&node.meta);
-            f.ts("deleted_at").is_none().then(|| f.string("title"))
+            Some((
+                f.ts("deleted_at").is_none(),
+                f.bool("auto_link").unwrap_or(false),
+                f.string("title"),
+            ))
+        };
+        // Hide the automatic links whose entry's switch is off first, then
+        // project the rest under their titles.
+        let mut shown = text.clone();
+        shown.links.retain(|link| {
+            link.manual || state(&link.entry).is_none_or(|(_, auto_link, _)| auto_link)
+        });
+        shown.with_titles(|id| {
+            let (live, _, title) = state(id)?;
+            live.then_some(title)
         })
     }
 
@@ -2235,7 +2313,8 @@ impl<'a> BookViewV3<'a> {
             | DocId::Element(_)
             | DocId::Storyline(_)
             | DocId::Category(_)
-            | DocId::ProjectTemplate(_) => false,
+            | DocId::ProjectTemplate(_)
+            | DocId::Module(_) => false,
         }
     }
 

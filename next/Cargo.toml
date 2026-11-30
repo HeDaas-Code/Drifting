@@ -41,6 +41,8 @@ members = [
     "crates/dr-view-home",
     "crates/dr-view-import",
     "crates/dr-view-material",
+    "crates/dr-view-module-bench",
+    "crates/dr-view-module-look",
     "crates/dr-view-page",
     "crates/dr-view-plot",
     "crates/dr-view-relations",
@@ -75,8 +77,6 @@ license = "AGPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-# M34 native CoreAudio/WASAPI capture, Apache-2.0.
-
 # M35: Hosted account, session, PKCE OAuth and account-isolated library registry.
 dr-account = { path = "crates/dr-account" }
 dr-sync = { path = "crates/dr-sync" }
@@ -88,20 +88,27 @@ dr-agent-tools = { path = "crates/dr-agent-tools" }
 dr-mcp = { path = "crates/dr-mcp" }
 dr-view-agent = { path = "crates/dr-view-agent" }
 url = "2.5"
-# GPUI is pinned to a Zed stable release tag (decision D1). Upgrade on a
-# schedule: bump both entries together, then rerun the spike benchmarks.
-gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.27.0" }
+# GPUI is pinned to a Zed stable release tag (decision D1). It carries no
+# patch since v1.29.3: upstream stops the idle display link itself
+# (zed#65472), which `patches/gpui/0001` did on v1.27.0. A patch the author
+# chooses to carry goes on the fork's tag `v<Zed tag>-drifting.<n>`
+# (patches/gpui/README.md). Upgrade on a schedule: bump the three entries
+# together, then rerun the spike benchmarks.
+gpui = { git = "https://github.com/zed-industries/zed", tag = "v1.29.3" }
 # `font-kit` rasterizes glyphs on macOS; without it GPUI lays text out but
-# draws none (Windows uses DirectWrite either way). `runtime_shaders` compiles
-# the Metal shaders when the app starts instead of at build time, so a build
-# needs no Metal Toolchain (a separate Xcode download). Release bundles should
-# precompile them; see docs/rust-rewrite/progress.md.
-gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.27.0", features = ["font-kit", "runtime_shaders"] }
+# draws none (Windows uses DirectWrite either way). `runtime_shaders` (compile
+# the Metal shaders when the app starts, so a build needs no Metal Toolchain)
+# is not turned on here: features only add up, and the release build must be
+# able to leave it out. Each crate that builds GPUI's platform into an
+# executable asks for it itself: the app through its default feature
+# `runtime-shaders` (the release build passes `--no-default-features`), every
+# test, example and capture dependency in its own line.
+gpui_platform = { git = "https://github.com/zed-industries/zed", tag = "v1.29.3", features = ["font-kit"] }
 
 # Loro is pinned exactly; its Rust API still has breaking changes.
-loro = "=1.17.1"
+loro = "=1.18.0"
 # Pinned with loro: `.driftingbook` recomputes mergeable-child markers.
-loro-common = "=1.17.0"
+loro-common = "=1.18.0"
 
 anyhow = "1"
 # gpui-prose (F4) and its two small crates, all MIT OR Apache-2.0.
@@ -109,7 +116,7 @@ gpui-prose = { path = "crates/gpui-prose" }
 gpui-ime = { path = "crates/gpui-ime" }
 prose-linebreak = { path = "crates/prose-linebreak", default-features = false }
 # GPUI's own B-tree (Apache-2.0), for gpui-prose's paragraph index.
-sum_tree = { git = "https://github.com/zed-industries/zed", tag = "v1.27.0" }
+sum_tree = { git = "https://github.com/zed-industries/zed", tag = "v1.29.3" }
 # gpui-prose (F4): word and grapheme-cluster boundaries, Chinese words from the
 # dictionary. Same 2.4 line as the icu_* crates GPUI already pulls in; no LSTM.
 icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data"] }
@@ -175,6 +182,9 @@ sha2 = "0.10"
 similar = "2.7"
 # M40 watches the Markdown folder.
 notify = { version = "8.2", default-features = false, features = ["macos_fsevent"] }
+# M40 reads the YAML frontmatter of files other editors save: a pure-Rust
+# parser (RUSTSEC-2024-0449 marks unsafe-libyaml unmaintained), events only.
+yaml-rust2 = { version = "0.13", default-features = false }
 # dr-store: typed errors, temporary directories in tests, OS randomness for
 # peer and installation ids, and text ZIPs (zip pinned exactly as in the 0.1
 # client, which audited this version).
@@ -215,11 +225,30 @@ keyring = { version = "3.6", default-features = false, features = ["apple-native
 minisign = "0.10"
 minisign-verify = "0.3"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFBase", "CFData", "CFDictionary", "CFNumber", "CFString"] }
+# dr-platform's `clipboard`: NSData, NSDictionary and NSAttributedString for
+# the pasteboard's HTML and RTF (the version GPUI's macOS backend builds).
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSAttributedString", "NSData", "NSDictionary", "NSRange", "NSString"] }
+# dr-platform's `image_codec`: HEIC, HEIF and AVIF through ImageIO, as the
+# 0.1 client (`src-tauri/Cargo.toml`, the same 0.3.2). CoreGraphics is the
+# version GPUI's macOS backend already builds; ImageIO is its sibling
+# binding, nothing but declarations over the system framework.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageProperties", "CGImageSource", "objc2-core-graphics"] }
 objc2-security = { version = "0.3", default-features = false, features = ["std", "SecBase", "SecItem"] }
 # reqwest 0.13 is the HTTP client Sentry's transport already brings; the
 # updater uses the same blocking client. TLS is rustls with ring, as the 0.1
 # client (it builds on the Windows ARM runner; aws-lc is not proven there).
-reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "query", "stream", "rustls-no-provider"] }
+# The default features are off for that reason only: `system-proxy` (a
+# default) is turned back on, so a client reads the proxy of the macOS
+# network settings and the Windows internet options, not just the proxy
+# variables an App opened from Finder or the Start menu never has. Every
+# client of the App goes through `dr_platform::proxy`, which keeps this
+# computer and the local network direct (NP, 2026-11-24).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "form", "json", "query", "stream", "rustls-no-provider", "system-proxy"] }
+# `dr_platform::proxy`: the system's proxy for one destination, read by the
+# same code reqwest's `system-proxy` runs (reqwest keeps it to itself).
+http = "1.4"
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-proxy", "client-proxy-system"] }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 semver = "1.0"
 # Without `reqwest` and `rustls-no-provider` (dr-platform's `network` feature
@@ -312,6 +341,10 @@ dr-view-timeline = { path = "crates/dr-view-timeline" }
 dr-view-import = { path = "crates/dr-view-import" }
 # M03: the chapter page's head and end around the editor (dr-editor's PageChrome).
 dr-view-page = { path = "crates/dr-view-page" }
+# CM3: the module workbench, my modules' pills and the side columns they bring.
+dr-view-module-bench = { path = "crates/dr-view-module-bench" }
+# CM2: a custom module's look, drawn from a module value and a set of values.
+dr-view-module-look = { path = "crates/dr-view-module-look" }
 # M19: the image and PDF viewer and its region comments
 # (docs/rust-rewrite/modules/m19-materials.md). hayro renders PDF pages in
 # pure Rust (Apache-2.0 OR MIT): nothing to download or install beside the
