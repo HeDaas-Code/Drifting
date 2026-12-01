@@ -14,7 +14,8 @@ overrides:
   # around the copied fragment as content (two hard breaks above and below
   # every paste of text copied in the app).
   prosemirror-model: 1.25.13
-  # Security patch floors for transitive XML/YAML parsers.
+  # Security patch floors for transitive dependencies.
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.0
   '@xmldom/xmldom@<0.8.15': 0.8.15
   'js-yaml@>=4.0.0 <4.3.2': 4.3.2
   'brace-expansion@<1.1.20': 1.1.20

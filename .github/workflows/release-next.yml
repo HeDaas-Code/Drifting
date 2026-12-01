@@ -149,11 +149,10 @@ jobs:
         with:
           name: next-binary-windows-x64
           path: next/
-      - run: choco install nsis --no-progress -y
       - name: Package and verify
         shell: pwsh
         run: |-
-          next/script/bundle-windows.ps1 -BuildProfile release -NextAlpha -SkipBuild -Output out/release
+          next/script/bundle-windows.ps1 -BuildProfile release -NextAlpha -SkipBuild -InstallNsis -Output out/release
           if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
           $installer = Get-ChildItem out/release/*.exe | Select-Object -First 1
           next/script/check-next-installer.ps1 -Installer $installer.FullName
