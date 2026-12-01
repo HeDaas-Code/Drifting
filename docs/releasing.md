@@ -153,8 +153,9 @@ Next 使用独立的 **Next Release** 工作流（`.github/workflows/release-nex
 Linux 任务产生 x86_64 AppImage 和 DEB。DEB 独立安装到
 `/opt/drifting-next-alpha`，命令是 `drifting-next-alpha`，不会占用旧客户端
 的可执行路径。当前运行库基线是 Ubuntu 24.04。AppImage 用校验 SHA-256 后的
-linuxdeploy 打包。两种包都要在临时 X11 会话里出现可见窗口后才能上传。
-Windows x64 任务产生 NSIS 安装包，检查独立身份、随包字体、窗口启动、关窗和卸载。
+linuxdeploy 打包。打包任务从 Actions 工件下载离线听写运行时后，为 `whisper-cli` 恢复执行权限。
+两种包都要在临时 X11 会话里出现可见窗口后才能上传。
+Windows x64 任务产生 NSIS 安装包，检查独立身份、随包字体、离线听写运行时、窗口启动、关窗和卸载。
 打包脚本与预览编译共用 `-InstallNsis`，在 runner 缺少 NSIS 时安装编译器并验证可用性。
 
 所有验证和平台打包任务成功后，工作流自动发布 **prerelease**。三个安装包、校验清单

@@ -123,6 +123,8 @@ jobs:
         with:
           name: next-binary-linux-x64
           path: next/
+      - name: Restore the dictation runtime's executable permission
+        run: chmod +x next/.cache/whisper/runtime/whisper-cli
       - name: Runtime and packaging tools
         run: |-
           bash next/script/install-ubuntu-packages.sh curl dpkg-dev file libasound2t64 libdbus-1-3 libegl1 libfontconfig1 libvulkan1 libwayland-client0 libx11-xcb1 libxkbcommon0 libxkbcommon-x11-0 mesa-vulkan-drivers dbus-x11 xvfb xdotool
