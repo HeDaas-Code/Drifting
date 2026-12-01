@@ -313,6 +313,19 @@ fn drift(frozen: &[ManifestEntry], current: &[ManifestEntry]) -> ManifestState {
 fn target_key(target: &Target) -> String {
     target.doc.clone().unwrap_or_else(|| target.key())
 }
+/// Whether a saved write edited the target's content: a module target's
+/// prose body; for an entry target, any of its modules (prose, fields,
+/// key-value rows, media, patches, plot grids). A comment or relation on the
+/// entry, its memberships, timeline lanes and placements, and its title only
+/// anchor to it. A proof stored before content was recorded is matched by
+/// the exact target key in its targets.
+fn edits_content(proof: &WriteProof, target: &Target) -> bool {
+    match &proof.content {
+        Some(content) if target.kind == "entry" => content.contains(&target.key()),
+        Some(content) => content.contains(&target_key(target)),
+        None => proof.targets.contains(&target_key(target)),
+    }
+}
 fn new_step(target: Target, ordinal: usize) -> Step {
     Step {
         id: new_uuid_v7(),
@@ -335,20 +348,54 @@ fn resolve_target(canonical: &Canonical, spec: &TargetSpec) -> dr_store::Result<
     }) {
         return Ok(exact.clone());
     }
-    let mut matching = canonical
+    let matches: Vec<&Target> = canonical
         .targets
         .iter()
-        .filter(|target| target.kind == spec.kind && target.name == spec.name);
-    let first = matching
-        .next()
-        .cloned()
-        .ok_or_else(|| invalid(format!("target not found: {} {}", spec.kind, spec.name)))?;
-    if matching.next().is_some() {
+        .filter(|target| target.kind == spec.kind && target.name == spec.name)
+        .collect();
+    if let [single] = matches.as_slice() {
+        return Ok((*single).clone());
+    }
+    if matches.len() > 1 {
         return Err(invalid(
             "ambiguous target name; rename or narrow the target first",
         ));
     }
-    Ok(first)
+    if spec.kind == "module"
+        && let Some((entry_ref, module_ref)) = spec.name.rsplit_once('/')
+    {
+        let mixed: Vec<&Target> = canonical
+            .targets
+            .iter()
+            .filter(|target| {
+                if target.kind != "module" {
+                    return false;
+                }
+                let Some((id_entry, id_mod)) = target.id.split_once('/') else {
+                    return false;
+                };
+                let (name_entry, name_mod) = target
+                    .name
+                    .rsplit_once('/')
+                    .unwrap_or((target.name.as_str(), ""));
+                (id_entry == entry_ref || name_entry == entry_ref)
+                    && (id_mod == module_ref || name_mod == module_ref)
+            })
+            .collect();
+        match mixed.as_slice() {
+            [single] => return Ok((*single).clone()),
+            items if items.len() > 1 => {
+                return Err(invalid(
+                    "ambiguous target name; rename or narrow the target first",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Err(invalid(format!(
+        "target not found: {} {}",
+        spec.kind, spec.name
+    )))
 }
 
 #[derive(Clone)]
@@ -409,7 +456,7 @@ impl Store {
                         id,
                         text,
                     }),
-                    Event::UserMessage { text }
+                    Event::UserMessage { text, .. }
                         if member.mode == StartMode::Resume && row.turn == 1 =>
                     {
                         steering.push(AuthorInput {
@@ -804,8 +851,21 @@ impl Store {
                                         ));
                                     }
                                     let proofs: Vec<WriteProof> = rows(tx, WRITES, &chain_id)?;
-                                    let proof=proofs.iter().rev().find(|proof|proof.targets.contains(&target_key(&steps[index].target)) && !steps.iter().any(|row|row.evidence.as_ref()==Some(&proof.id)))
-                                                .ok_or_else(||invalid(format!("no unclaimed saved change for {}; save a change to or anchored to this target, or append_steps for another target",steps[index].target.name)))?;
+                                    let proof = proofs
+                                        .iter()
+                                        .rev()
+                                        .find(|proof| {
+                                            edits_content(proof, &steps[index].target)
+                                                && !steps
+                                                    .iter()
+                                                    .any(|row| row.evidence.as_ref() == Some(&proof.id))
+                                        })
+                                        .ok_or_else(|| {
+                                            invalid(format!(
+                                                "no unclaimed saved change to the content of {}; edit its prose or another of its modules (a comment, relation, placement or title does not count), or append_steps for another target",
+                                                steps[index].target.name
+                                            ))
+                                        })?;
                                     steps[index].evidence = Some(proof.id.clone());
                                 }
                                 WorkKind::Review => {
@@ -970,7 +1030,7 @@ fn validate_complete(plan: &Plan, steps: &[Step], canonical: &Canonical) -> dr_s
                     && step.evidence.is_some()
             }) {
                 return Err(invalid(
-                    "every current chapter needs its own accepted evidence",
+                    "every current book-sequence target needs its own accepted evidence",
                 ));
             }
         }

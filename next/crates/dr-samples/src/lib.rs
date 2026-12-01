@@ -39,6 +39,7 @@
 
 pub mod build;
 mod built_in;
+pub mod illustrations;
 pub mod layout;
 pub mod v3;
 mod write_error;
@@ -49,8 +50,8 @@ pub use dr_corpus::{para, rng};
 
 pub use build::SeededBook;
 pub use built_in::{
-    ATTEMPTS_EXHAUSTED, MARKER_KEY, MARKER_SCOPE, MAX_ATTEMPTS, NOT_A_NEW_LIBRARY, Outcome, RECIPE,
-    UNKNOWN_MARKER, ensure_built_in, ensure_built_in_with,
+    ATTEMPTS_EXHAUSTED, MARKER_KEY, MARKER_SCOPE, MAX_ATTEMPTS, NOT_A_NEW_LIBRARY, OWNER_SCOPE,
+    Outcome, RECIPE, UNKNOWN_MARKER, ensure_built_in, ensure_built_in_with,
 };
 pub use write_error::WriteError;
 

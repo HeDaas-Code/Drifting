@@ -6,7 +6,9 @@
 //!
 //! 1. [`request`] (⌘Q, the menu) first awaits the shared release hooks,
 //!    Markdown's final pass and fallible `release::after_drain` checkpoints,
-//!    keeping the app visible and usable if preparation fails. It then
+//!    keeping the app visible and usable if durable preparation fails.
+//!    A failed Markdown copy reports a notice and lets the other drains run.
+//!    It then
 //!    hides the app when the app asked
 //!    for it with [`hide_first`] (F7: the hooks may take a moment, an import
 //!    finishing its book up to two seconds, and a window standing frozen
@@ -67,9 +69,12 @@ pub fn request(cx: &mut App) {
             cx.update(|cx| match prepared {
                 Ok(()) => run(cx),
                 Err(error) => {
+                    crate::tray::cancel_quit(cx);
                     crate::release::finish(cx);
                     log::error!("could not prepare to quit: {error}");
-                    crate::workspace::with_workspace(cx, move |ws, _, cx| ws.toast(error, cx));
+                    crate::workspace::with_workspace(cx, move |ws, _, cx| {
+                        ws.toast_error(error, cx)
+                    });
                 }
             });
         })

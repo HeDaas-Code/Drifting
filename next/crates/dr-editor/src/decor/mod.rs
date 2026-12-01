@@ -8,8 +8,8 @@
 //! | --- | --- | --- |
 //! | `comments` | each open comment's and TODO's dry swash, with a tick | the book document's comments, anchors resolved on each prose document's holder thread |
 //! | `agent` | the Agent's words in green (new) or purple (rewritten), another editor's in blue; the pointer's touch lets them go | [`ledger::AgentMarks`] (settlement records) |
-//! | `links` | entity links' dry underline (gone targets in grey) | the entity marks on the text |
-//! | `suggestions` | names [`dr_text`]'s matcher finds that are not linked yet: grains only | `book_link_names` of the book |
+//! | `links` | entity links' dry underline (gone targets in grey; none for a link that reads as text: an automatic one whose entry's 「自动链接」 is off, or any while the author's setting is off, `kernel-v5.md` §16) | the entity marks on the text, through [`DriftingExtension::show`] |
+//! | `suggestions` | names [`dr_text`]'s matcher finds that are not linked yet: grains only, none while the author's setting is off | `book_link_names` of the book (the entries whose switch is on) |
 //! | `todo-marks` | the `TODO` / `待办` keyword in the TODO colour | the TODO markers |
 //! | find | F4c's matches, the current one stronger | gpui-prose reads them itself ([`DecorLooks::find_wash`]) |
 //!
@@ -269,6 +269,7 @@ pub struct Layers {
     editing: Option<(usize, String)>,
     dirty_editing: bool,
     focused: bool,
+    comment_marks_visible: bool,
     remote_origin: Arc<Mutex<HashMap<String, bool>>>,
     links_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -360,6 +361,7 @@ impl Layers {
             editing: None,
             dirty_editing: false,
             focused: false,
+            comment_marks_visible: true,
             remote_origin,
             links_task: None,
             _subs: subs,
@@ -615,10 +617,30 @@ impl Layers {
         });
     }
 
+    /// Shows or hides comment sand highlights and comment scrollbar ticks.
+    pub fn set_comment_marks_visible(&mut self, visible: bool, cx: &mut Context<Layers>) {
+        if self.comment_marks_visible == visible {
+            return;
+        }
+        self.comment_marks_visible = visible;
+        for chapter in 0..self.parts.len() {
+            self.submit_comments(chapter, cx);
+        }
+    }
+
     fn submit_comments(&mut self, chapter: usize, cx: &mut Context<Layers>) {
         let (Some(looks), Some(editor)) = (self.looks.clone(), self.editor.upgrade()) else {
             return;
         };
+        if !self.comment_marks_visible {
+            if self.parts[chapter].had_comments {
+                self.parts[chapter].had_comments = false;
+                editor.update(cx, |e, cx| {
+                    e.set_decorations(chapter, "comments", Vec::new(), cx)
+                });
+            }
+            return;
+        }
         if self.parts[chapter].comments.is_empty() && !self.parts[chapter].had_comments {
             return;
         }
@@ -851,6 +873,20 @@ impl Layers {
 
     // ----- links, suggestions, TODO keywords ---------------------------------------------
 
+    /// The author's setting `editor.auto_entity_links` changed: every
+    /// automatic link and the grains are drawn again under it at once
+    /// (`kernel-v5.md` §16), nothing in the text changes.
+    pub fn refresh_links(&mut self, cx: &mut Context<Layers>) {
+        self.extension.invalidate();
+        for part in &mut self.parts {
+            part.links_dirty = true;
+        }
+        self.run_links_now(cx);
+        if let Some(editor) = self.editor.upgrade() {
+            editor.update(cx, |_, cx| cx.notify());
+        }
+    }
+
     fn load_names(&mut self, cx: &mut Context<Layers>) {
         self.name_reads += 1;
         let (ws, book) = (self.ws.clone(), self.book.clone());
@@ -952,11 +988,12 @@ impl Layers {
             };
             self.parts[chapter].links_dirty = false;
             let mut badges = Vec::new();
+            let appearance = self.extension.appearance();
             let links = found
                 .links
                 .into_iter()
                 .enumerate()
-                .map(|(ix, (range, alive, file_pdf))| {
+                .map(|(ix, (range, alive, file_pdf, color))| {
                     let id: gpui::SharedString = if let Some(is_pdf) = file_pdf {
                         let id = gpui::SharedString::from(format!("f{ix}"));
                         badges.push((id.clone(), is_pdf));
@@ -964,8 +1001,12 @@ impl Layers {
                     } else {
                         gpui::SharedString::from(format!("l{ix}"))
                     };
-                    Decoration::new(id, range, Look::Underline(looks.entity_underline(alive)))
-                        .touch(Touch::HOVER)
+                    let ul = looks.entity_underline_for(
+                        color.unwrap_or(looks.entity),
+                        alive,
+                        &appearance,
+                    );
+                    Decoration::new(id, range, Look::Underline(ul)).touch(Touch::HOVER)
                 })
                 .collect();
             self.extension.set_file_link_badges(chapter, badges);
@@ -1410,12 +1451,16 @@ fn link_names(
     ws.book_link_matcher(book, own).map_err(|e| e.to_string())
 }
 
+/// One discovered entity-linked run: `(range, target_alive, file_is_pdf, custom_color)`.
+pub(crate) type FoundLinkRun = (Range<usize>, bool, Option<bool>, Option<gpui::Hsla>);
+
 /// What the text says about links, suggestions and TODO keywords.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct FoundLinks {
-    /// Entity-linked runs, whether their target is alive, and `Some(is_pdf)`
-    /// when the run points to a live file (`Asset` / `Material`).
-    pub links: Vec<(Range<usize>, bool, Option<bool>)>,
+    /// Entity-linked runs, whether their target is alive, `Some(is_pdf)`
+    /// when the run points to a live file (`Asset` / `Material`), and optional
+    /// resolved per-kind colour.
+    pub links: Vec<FoundLinkRun>,
     /// Names not linked yet.
     pub suggestions: Vec<Range<usize>>,
     /// TODO keywords.
@@ -1430,53 +1475,74 @@ pub(crate) fn find_links(
     names: Option<&LinkMatcher<LinkTarget>>,
 ) -> FoundLinks {
     let doc = &editor.book().chapters[chapter].doc;
+    let default_link = editor.style().link;
     let mut found = FoundLinks::default();
     let mut start = 0;
-    let alive_memo: RefCell<std::collections::HashMap<(dr_model::kind::EntityKind, String), bool>> =
+    type ShowKey = (dr_model::kind::EntityKind, String, bool);
+    let show_memo: RefCell<std::collections::HashMap<ShowKey, dr_model::v3::LinkShow>> =
         RefCell::default();
+    // The dotted grains follow the author's setting too (`kernel-v5.md` §16).
+    let names = names.filter(|_| extension.auto_links());
     for line in &doc.lines()[..doc.visible_lines()] {
         let mut linked: Vec<Range<usize>> = Vec::new();
         let mut prev_file_id: Option<String> = None;
         for span in line.spans.iter() {
             let mut target = None;
             let mut file_link: Option<(String, bool)> = None;
+            let mut resolved_color: Option<gpui::Hsla> = None;
+            let mut marked = false;
             for (key, value) in span.marks.iter() {
                 if let Some(id) = inline::entity_target(key) {
+                    marked = true;
                     let kind = link_kind(value);
-                    let alive = *alive_memo
+                    let manual = crate::links::link_manual(value);
+                    // The one rule for what a link shows as: an automatic
+                    // link whose entry's 「自动链接」 is off, or any while the
+                    // author's setting is off, is ordinary text; a trashed
+                    // file's link too.
+                    let show = *show_memo
                         .borrow_mut()
-                        .entry((kind.clone(), id.to_owned()))
-                        .or_insert_with(|| extension.alive(&kind, id));
+                        .entry((kind.clone(), id.to_owned(), manual))
+                        .or_insert_with(|| extension.show(&kind, id, value));
+                    if show == dr_model::v3::LinkShow::Plain {
+                        continue;
+                    }
+                    if show == dr_model::v3::LinkShow::Live {
+                        resolved_color =
+                            Some(extension.resolve_link_color(&kind, id, default_link));
+                    }
                     if matches!(
                         kind,
                         dr_model::kind::EntityKind::Asset | dr_model::kind::EntityKind::Material
                     ) {
-                        if !alive {
-                            // Trashed file links degrade to ordinary prose text.
-                            continue;
-                        }
                         file_link = Some((id.to_owned(), extension.is_pdf_asset(id)));
                         target = Some(true);
                     } else {
-                        target = Some(target.unwrap_or(false) || alive);
+                        target =
+                            Some(target.unwrap_or(false) || show == dr_model::v3::LinkShow::Live);
                     }
                 }
             }
+            let range = line.char_of_byte(span.range.start)..line.char_of_byte(span.range.end);
+            if marked && target.is_none() {
+                // A link that reads as text still is one to the matcher:
+                // no grains over it.
+                linked.push(range.clone());
+            }
             if let Some(alive) = target {
-                let range = line.char_of_byte(span.range.start)..line.char_of_byte(span.range.end);
                 let abs = start + range.start..start + range.end;
                 if let Some((fid, is_pdf)) = file_link {
                     if prev_file_id.as_deref() == Some(fid.as_str())
-                        && let Some((last_range, _, Some(_))) = found.links.last_mut()
+                        && let Some((last_range, _, Some(_), _)) = found.links.last_mut()
                         && last_range.end == abs.start
                     {
                         last_range.end = abs.end;
                     } else {
-                        found.links.push((abs, true, Some(is_pdf)));
+                        found.links.push((abs, true, Some(is_pdf), resolved_color));
                     }
                     prev_file_id = Some(fid);
                 } else {
-                    found.links.push((abs, alive, None));
+                    found.links.push((abs, alive, None, resolved_color));
                     prev_file_id = None;
                 }
                 linked.push(range);

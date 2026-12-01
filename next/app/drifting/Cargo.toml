@@ -8,6 +8,22 @@ publish.workspace = true
 
 [features]
 next-alpha = ["dr-platform/next-alpha"]
+default = ["runtime-shaders"]
+# GPUI compiles its Metal shaders when the first window opens instead of at
+# build time, so a build needs no Metal Toolchain (a separate Xcode
+# download). Every development build and CI keep it; the release build
+# (`script/bundle-mac --precompiled-shaders`, the release workflow) builds
+# with `--no-default-features` and precompiles them, which `cargo xtask
+# check-binary --precompiled-shaders` checks. Only macOS has a difference.
+runtime-shaders = ["gpui_platform/runtime_shaders"]
+# The release client's identity (dr-platform's `RELEASE`: Drifting,
+# cc.drifting.client, `drifting:`, the 0.1 client's keychain service and
+# data folder). Off in every build but the release workflow's
+# (`script/bundle-mac --release-identity`, `bundle-windows.ps1
+# -ReleaseIdentity`); `cargo xtask check` (gate `release-identity`) keeps it
+# out of the default features, and a build with it refuses to compile with
+# the debug bridge or hot reload.
+release-identity = ["dr-platform/release-identity"]
 # F8's debug bridge (`cargo xtask dev --debug-bridge`): a local socket that
 # lets an Agent session or a script drive this window, with in-app
 # screenshots. Development builds only; `cargo xtask check` (gate
@@ -26,6 +42,9 @@ hot-reload = ["gpui/hot-reload"]
 anyhow.workspace = true
 dr-account.workspace = true
 dr-debug-bridge = { workspace = true, optional = true }
+# PF: where ⌘V in a body reads other programs' formatting from
+# (`set_clipboard_html` with dr-platform's reader).
+dr-editor.workspace = true
 dr-mcp.workspace = true
 dr-platform.workspace = true
 dr-shell.workspace = true
@@ -41,11 +60,13 @@ dr-view-feedback.workspace = true
 dr-view-home.workspace = true
 dr-view-import.workspace = true
 dr-view-material.workspace = true
+dr-view-module-bench.workspace = true
 dr-view-transfer.workspace = true
 # M42: automatic updates.
 dr-view-update.workspace = true
 dr-view-page.workspace = true
 dr-view-plot.workspace = true
+dr-view-relations.workspace = true
 dr-view-sea.workspace = true
 dr-view-shelf.workspace = true
 dr-view-timeline.workspace = true
@@ -56,20 +77,35 @@ futures.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 log.workspace = true
+# The library's open failure by SQLite's class of error (`library::open_failure_cause`).
+rusqlite.workspace = true
 # DRIFTING_CHECK (development builds): F3's queries the self-check reads.
 serde_json.workspace = true
 
 [dev-dependencies]
 dr-agent.workspace = true
-dr-agent-providers.workspace = true
-dr-editor.workspace = true
+# `custom-service-acceptance`: a stand-in for a service on the internet.
+dr-agent-providers = { workspace = true, features = ["test-support"] }
+# The 0.1 clients' MCP connections through the real executable
+# (`tests/mcp_v1.rs`) and the release layout's MCP state
+# (`data_folder_tests`): a Runtime with the book tools, an MCP client that
+# starts the configured command (rmcp), the reactor, Codex's format.
+dr-agent-tools.workspace = true
+# The release identity's folders on a synthetic 0.1 data folder
+# (`data_folder_tests`, with dr-import-v1's test library).
+dr-import-v1.workspace = true
 dr-model.workspace = true
 dr-testkit.workspace = true
 dr-view-search.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 gpui-prose.workspace = true
-gpui_platform = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["runtime_shaders", "test-support"] }
+rmcp.workspace = true
+rusqlite.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
+tokio.workspace = true
+toml_edit.workspace = true
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 libc.workspace = true
@@ -85,6 +121,24 @@ required-features = ["debug-bridge"]
 name = "mcp-acceptance"
 required-features = ["debug-bridge"]
 
+# M31 「0.1 的旧对话」: the ordinary import of a synthetic 0.1 library and
+# the scripted model (`dr-view-agent/scenarios/old-conversations.json`).
+[[example]]
+name = "old-conversations-acceptance"
+required-features = ["debug-bridge"]
+
 [[example]]
 name = "home-cards-acceptance"
+required-features = ["debug-bridge"]
+
+# M31 「自定义服务」 with a service on the internet: a loopback stand-in for
+# `https://api.example.com` (`dr-view-agent/scenarios/custom-service.json`).
+[[example]]
+name = "custom-service-acceptance"
+required-features = ["debug-bridge"]
+
+# CM4a: images dropped on the Agent composer, sent through the real model
+# driver to a loopback stand-in (`dr-view-agent/scenarios/agent-images.json`).
+[[example]]
+name = "agent-images-acceptance"
 required-features = ["debug-bridge"]

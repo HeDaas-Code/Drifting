@@ -142,6 +142,12 @@ pub struct ProjectTemplateValue {
     pub views: Vec<TemplateView>,
     #[serde(default)]
     pub template_prose: BTreeMap<String, Vec<TemplateParagraph>>,
+    /// The custom modules the template's `custom` modules draw, by module id
+    /// (`custom-modules.md` §11): each one a module value of the module
+    /// format, carried whole. A module id that my modules have makes the
+    /// new project's copy follow my modules (§7).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub modules: BTreeMap<String, crate::custom_module::ModuleValue>,
 }
 
 /// Project-level definition inside a [`ProjectTemplateValue`] (no `source`).
@@ -237,6 +243,8 @@ pub enum TemplateModuleKind {
     Children,
     Members,
     Media,
+    /// A custom module: `config.module` names one of the template's `modules`.
+    Custom,
 }
 
 impl From<TemplateModuleKind> for ModuleKind {
@@ -250,6 +258,7 @@ impl From<TemplateModuleKind> for ModuleKind {
             TemplateModuleKind::Children => Self::Children,
             TemplateModuleKind::Members => Self::Members,
             TemplateModuleKind::Media => Self::Media,
+            TemplateModuleKind::Custom => Self::Custom,
         }
     }
 }
@@ -266,6 +275,7 @@ impl TryFrom<&ModuleKind> for TemplateModuleKind {
             ModuleKind::Children => Ok(Self::Children),
             ModuleKind::Members => Ok(Self::Members),
             ModuleKind::Media => Ok(Self::Media),
+            ModuleKind::Custom => Ok(Self::Custom),
             ModuleKind::Other(s) => Err(format!("unknown module kind {s:?}")),
         }
     }
@@ -472,6 +482,9 @@ pub struct TemplateModuleConfig {
     pub default_cols: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub arrangement: Option<TemplateMediaArrangement>,
+    /// `custom` modules only: a key of the template's `modules`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub module: Option<String>,
 }
 
 impl Default for TemplateModuleConfig {
@@ -490,6 +503,7 @@ impl Default for TemplateModuleConfig {
             default_rows: default_plot_lines(),
             default_cols: default_plot_lines(),
             arrangement: None,
+            module: None,
         }
     }
 }
@@ -639,6 +653,12 @@ pub struct TemplateEntry {
     pub level: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrides: Option<TemplateLevelSettings>,
+    /// The entry's own 「自动链接」 (`kernel-v5.md` §16), as the book it was
+    /// saved from had it. Absent (a template written by hand, the built-in
+    /// one): what a new entry starts with where it lives
+    /// ([`crate::v3::new_entry_auto_link`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_link: Option<bool>,
     #[serde(default)]
     pub mark: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -824,6 +844,10 @@ pub struct TemplateEntityLink {
     pub entry: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module: Option<String>,
+    /// Picked with @ (`kernel-v5.md` §16): it shows whatever the target's
+    /// 「自动链接」 says. Without it the link is automatic.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub manual: bool,
 }
 
 /// One run of styled text inside a [`TemplateParagraph`] or [`TemplateTable`] cell.
@@ -991,6 +1015,13 @@ impl TemplateModuleSpec {
                 default_rows: self.config.default_rows,
                 default_cols: self.config.default_cols,
                 arrangement: self.config.arrangement.map(Into::into),
+                module: self
+                    .config
+                    .module
+                    .as_deref()
+                    .map(crate::id::CustomModuleId::parse)
+                    .transpose()
+                    .map_err(|e| format!("custom module id: {e}"))?,
             },
             agent: self.agent.as_ref().map(Into::into),
         })

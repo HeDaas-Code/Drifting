@@ -327,6 +327,7 @@ pub struct BookEditor {
     pub(crate) decor: crate::decor::Decor,
     /// Immersive writing: typewriter scrolling forced on (M26).
     immersive: bool,
+    commit_playback: Option<gpui_prose::playback::CommitPlaybackOptions>,
     /// The paragraph gap a dragged file would land in (`files.rs`).
     drop_gap: Option<crate::prose_files::DropGap>,
     /// The window the view is in (a drop moves the caret after an import
@@ -440,6 +441,7 @@ impl BookEditor {
             book: book.to_owned(),
         }) as Box<dyn LinkTargets>);
         let extension = Rc::new(DriftingExtension::new(targets));
+        extension.set_appearance(settings.link_appearance());
         let (chapters, editor, events, embeds) =
             Self::install(&ws, prepared, &style, &extension, window, cx);
         let pages: crate::page::Pages = Default::default();
@@ -458,6 +460,7 @@ impl BookEditor {
             let mut a =
                 crate::assist::Assist::new(ws.clone(), book, editor.clone(), docs, window, cx);
             a.set_auto_links(settings.auto_entity_links);
+            a.set_entity_link_interactive(settings.entity_link_interactive);
             // The small file mark after a link to a file, as in a chapter editor.
             a.set_extension(ext);
             // Each chapter's slash menu as its chapter editor has it.
@@ -506,6 +509,10 @@ impl BookEditor {
                 crate::assist::AssistEvent::InsertMaterial { chapter, material } => {
                     this.insert_material(*chapter, material, window, cx);
                 }
+                // The host shows the row (dr-view-page).
+                // The page host writes the switch (`dr-view-page`).
+                crate::assist::AssistEvent::RelationPlaced { .. }
+                | crate::assist::AssistEvent::AutoLink { .. } => {}
             },
         );
         let decor = crate::decor::Decor::for_book(
@@ -517,6 +524,11 @@ impl BookEditor {
             window,
             cx,
         );
+        if !settings.comment_marks_visible {
+            decor
+                .layers()
+                .update(cx, |l, cx| l.set_comment_marks_visible(false, cx));
+        }
         let mut this = BookEditor {
             ws,
             book: book_id,
@@ -529,6 +541,7 @@ impl BookEditor {
             base_style,
             settings,
             immersive: false,
+            commit_playback: None,
             drop_gap: None,
             window: window.window_handle(),
             extension,
@@ -596,7 +609,8 @@ impl BookEditor {
         let body_style = style.clone();
         let ext = extension.clone();
         let editor = cx.new(|cx| {
-            let mut editor = ProseEditor::new(book, body_style, window, cx);
+            let mut editor =
+                ProseEditor::with_options(book, body_style, crate::editor_options(), window, cx);
             editor.set_extension(ext);
             editor
         });
@@ -878,6 +892,10 @@ impl BookEditor {
         self.editor = editor;
         self.embeds = embeds;
         self._editor_events = events;
+        if let Some(options) = self.commit_playback.clone() {
+            self.editor
+                .update(cx, |e, cx| e.set_commit_playback(Some(options), cx));
+        }
         let shortcut_docs: Vec<String> = self.chapters.iter().map(|c| c.doc.clone()).collect();
         self.drop_gap = None;
         self.todos.clear();
@@ -899,6 +917,11 @@ impl BookEditor {
         let docs = self.chapters.iter().map(|c| c.doc.clone()).collect();
         self.decor
             .rebind_book(&self.ws, &self.book, docs, &self.editor, window, cx);
+        if !self.settings.comment_marks_visible {
+            self.decor_layers()
+                .clone()
+                .update(cx, |l, cx| l.set_comment_marks_visible(false, cx));
+        }
 
         if let (Some(anchor), Some(head)) = (
             selected_docs.0.as_deref().and_then(|d| self.chapter_of(d)),
@@ -1314,21 +1337,57 @@ impl BookEditor {
         if settings == self.settings {
             return;
         }
+        let auto_changed = settings.auto_entity_links != self.settings.auto_entity_links;
+        let appearance_changed = settings.link_appearance() != self.settings.link_appearance();
+        let comments_changed =
+            settings.comment_marks_visible != self.settings.comment_marks_visible;
         self.settings = settings;
         let style = self.settings.style_for(&self.base_style, self.immersive);
         for embeds in self.embeds.iter().flatten() {
             embeds.restyle(style.clone(), cx);
         }
+        if appearance_changed {
+            self.extension
+                .set_appearance(self.settings.link_appearance());
+        }
         self.pages.set_style(style.clone(), &self.editor, cx);
         self.editor.update(cx, |e, cx| e.set_style(style, cx));
         let auto = self.settings.auto_entity_links;
-        self.assist.update(cx, |a, _| a.set_auto_links(auto));
+        let interactive = self.settings.entity_link_interactive;
+        self.assist.update(cx, |a, _| {
+            a.set_auto_links(auto);
+            a.set_entity_link_interactive(interactive);
+        });
+        if auto_changed || appearance_changed {
+            self.decor_layers()
+                .clone()
+                .update(cx, |l, cx| l.refresh_links(cx));
+        }
+        if comments_changed {
+            let visible = self.settings.comment_marks_visible;
+            self.decor_layers()
+                .clone()
+                .update(cx, |l, cx| l.set_comment_marks_visible(visible, cx));
+        }
         cx.notify();
     }
 
     /// The pickers, automatic links and the selection bar.
     pub fn assist(&self) -> &Entity<crate::assist::Assist> {
         &self.assist
+    }
+
+    /// Enables or disables post-commit grapheme reveal playback for matching
+    /// external commits across all chapters in the flattened book view,
+    /// preserving the setting across [`Self::reload`] / section rebuilds.
+    pub fn set_commit_playback(
+        &mut self,
+        options: Option<gpui_prose::playback::CommitPlaybackOptions>,
+        cx: &mut Context<Self>,
+    ) {
+        self.commit_playback = options.clone();
+        self.editor
+            .update(cx, |e, cx| e.set_commit_playback(options, cx));
     }
 
     pub fn set_base_style(&mut self, style: ProseStyle, cx: &mut Context<Self>) {

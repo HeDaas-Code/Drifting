@@ -1,22 +1,33 @@
 <#
 .SYNOPSIS
-  Builds the NSIS installer for the development identity ("Drifting Next").
+  Builds the NSIS installer for the development identity ("Drifting Next"),
+  or with -ReleaseIdentity for the release client's ("Drifting").
 
 .DESCRIPTION
   script/bundle-windows.ps1 [-BuildProfile release|dist|debug] [-Target <triple>]
-                            [-Output <dir>] [-SkipBuild]
+                            [-Output <dir>] [-SkipBuild] [-ReleaseIdentity]
+                            [-InstallNsis]
 
   `dist` is the shipped build: release with line tables, whose drifting.pdb
   (beside the executable, printed as `pdb=`) the release workflow uploads
   to Sentry. The installer never carries it.
 
-  The installer is unsigned (decision D10) and carries the development
-  identity from script/windows/drifting.nsi, so it installs beside a Tauri
-  Drifting without touching its folder, registry keys or `drifting:` links.
-  The release identity is the hand-over's job; see
-  docs/rust-rewrite/foundations/f7-platform.md.
+  The installer is unsigned (decision D10). By default it carries the
+  development identity from script/windows/drifting.nsi, so it installs
+  beside a Tauri Drifting without touching its folder, registry keys or
+  `drifting:` links.
+
+  -ReleaseIdentity is the release workflow's build (needs -BuildProfile dist
+  and a version without `-dev`): the app's `release-identity` feature, built
+  without its default features as the macOS release is (on Windows
+  `runtime-shaders` changes nothing), and the 0.1 Tauri installer's product
+  name, bundle id and `drifting:` scheme, so it installs over a Tauri
+  Drifting (the hand-over; docs/rust-rewrite/foundations/f7-platform.md).
+  Never run such an installer on a machine whose Drifting is not throwaway.
+  `cargo xtask check-binary --release-identity <exe>` checks the executable.
 
   Needs NSIS 3 (`makensis` on PATH or in Program Files). Windows only.
+  CI can pass -InstallNsis to provision a missing compiler with Chocolatey.
 #>
 param(
   [ValidateSet('release', 'dist', 'debug')]
@@ -24,9 +35,56 @@ param(
   [string]$Target = '',
   [string]$Output = '',
   [switch]$NextAlpha,
-  [switch]$SkipBuild
+  [switch]$SkipBuild,
+  [switch]$ReleaseIdentity,
+  [switch]$InstallNsis
 )
 $ErrorActionPreference = 'Stop'
+
+function Find-Makensis {
+  $command = Get-Command makensis.exe -CommandType Application -ErrorAction SilentlyContinue |
+    Select-Object -First 1
+  if ($command) { return $command.Source }
+  foreach ($root in @(${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+    if (-not $root) { continue }
+    $candidate = Join-Path $root 'NSIS\makensis.exe'
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+  }
+}
+
+function Install-Makensis {
+  $PSNativeCommandUseErrorActionPreference = $false
+  $options = @('install', 'nsis', '--no-progress', '--yes', '--execution-timeout=180', '--ignore-package-exit-codes')
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    # Keep the installer log visible without sending it into the caller's
+    # installer= output.
+    & choco @options | Out-Host
+    $installExit = $LASTEXITCODE
+    if ($installExit -eq 0) {
+      $compiler = Find-Makensis
+      if ($compiler) { return $compiler }
+      Write-Warning "NSIS attempt $attempt reported success without installing makensis.exe"
+      if ($options -notcontains '--force') { $options += '--force' }
+    } else {
+      Write-Warning "NSIS attempt $attempt failed with Chocolatey exit code $installExit"
+    }
+    if ($attempt -lt 3) { Start-Sleep -Seconds (5 * $attempt) }
+  }
+  throw 'makensis.exe was unavailable after three NSIS installation attempts'
+}
+
+# The release identity (dr-platform's `RELEASE`, the 0.1 Tauri installer's;
+# identity.rs checks these lines). The development one is drifting.nsi's
+# defaults.
+$releaseProductName = 'Drifting'
+$releaseBundleId = 'cc.drifting.client'
+$releaseUrlScheme = 'drifting'
+if ($NextAlpha -and $ReleaseIdentity) {
+  throw 'Choose one installer identity: -NextAlpha or -ReleaseIdentity'
+}
+if ($ReleaseIdentity -and $BuildProfile -ne 'dist') {
+  throw '-ReleaseIdentity builds the shipped build only: add -BuildProfile dist'
+}
 
 $next = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $Output) { $Output = Join-Path $next 'target\bundle' }
@@ -38,6 +96,13 @@ $version = ($manifest | Select-String -Pattern '^version = "(.*)"$' | Select-Obj
 if (-not $version) { throw 'no version in app/drifting/Cargo.toml' }
 # VIProductVersion takes four numbers: 0.2.0-dev -> 0.2.0.0
 $numeric = "$($version.Split('-')[0]).0"
+if ($ReleaseIdentity -and $version -like '*-dev*') {
+  throw "-ReleaseIdentity: app/drifting/Cargo.toml says $version; a release has a release version"
+}
+
+$makensis = Find-Makensis
+if (-not $makensis -and $InstallNsis) { $makensis = Install-Makensis }
+if (-not $makensis) { throw 'makensis (NSIS 3) is not installed' }
 
 if (-not $SkipBuild) {
   $cargo = @('build', '--locked', '-p', 'drifting')
@@ -45,20 +110,13 @@ if (-not $SkipBuild) {
   if ($BuildProfile -eq 'dist') { $cargo += @('--profile', 'dist') }
   if ($Target) { $cargo += @('--target', $Target) }
   if ($NextAlpha) { $cargo += @('--features', 'next-alpha') }
+  if ($ReleaseIdentity) { $cargo += @('--no-default-features', '--features', 'release-identity') }
   Push-Location $next
   try { & cargo @cargo; if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' } } finally { Pop-Location }
 }
 $targetDir = if ($Target) { Join-Path $next "target\$Target\$BuildProfile" } else { Join-Path $next "target\$BuildProfile" }
 $exe = Join-Path $targetDir 'drifting.exe'
 if (-not (Test-Path $exe)) { throw "no executable at $exe" }
-
-$makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-if (-not $makensis) {
-  foreach ($candidate in @("${env:ProgramFiles(x86)}\NSIS\makensis.exe", "$env:ProgramFiles\NSIS\makensis.exe")) {
-    if (Test-Path $candidate) { $makensis = $candidate; break }
-  }
-}
-if (-not $makensis) { throw 'makensis (NSIS 3) is not installed' }
 
 $arch = switch -Wildcard ($Target) {
   'aarch64*' { 'arm64' }
@@ -77,7 +135,8 @@ $faces = @(
   'OFL-1.1.txt'
 )
 $hasAllFonts = ($faces | Where-Object { -not (Test-Path (Join-Path $fontsDir $_)) }).Count -eq 0
-$installer = Join-Path $Output "Drifting_Next_${version}_windows_${arch}-setup.exe"
+$productName = if ($ReleaseIdentity) { $releaseProductName } elseif ($NextAlpha) { 'Drifting Next Alpha' } else { 'Drifting Next' }
+$installer = Join-Path $Output "$($productName.Replace(' ', '_'))_${version}_windows_${arch}-setup.exe"
 $nsisArgs = @(
   '/V2',
   '/INPUTCHARSET', 'UTF8',
@@ -86,6 +145,13 @@ $nsisArgs = @(
   "/DEXE_SOURCE=$exe",
   "/DOUTFILE=$installer"
 )
+if ($ReleaseIdentity) {
+  $nsisArgs += @(
+    "/DPRODUCT_NAME=$releaseProductName",
+    "/DBUNDLE_ID=$releaseBundleId",
+    "/DURL_SCHEME=$releaseUrlScheme"
+  )
+}
 if ($hasAllFonts) {
   $nsisArgs += "/DFONTS_DIR=$fontsDir"
 }

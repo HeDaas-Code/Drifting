@@ -14,9 +14,14 @@ use dr_model::{DocId, Origin};
 use dr_store::index::RefKind;
 use dr_store::{DocHandle, Library, LibraryOptions, OpenDoc};
 
+fn options() -> LibraryOptions {
+    let mut options = LibraryOptions::new("0.2.0-test");
+    options.configure_doc = Some(Arc::new(dr_doc::schema::configure));
+    options
+}
+
 fn open(root: &std::path::Path, deriver: bool) -> (Library, Option<Arc<TextDeriver>>) {
-    let mut o = LibraryOptions::new("0.2.0-test");
-    o.configure_doc = Some(Arc::new(dr_doc::schema::configure));
+    let mut o = options();
     let d = deriver.then(|| attach(&mut o));
     (Library::open(root, o).unwrap(), d)
 }
@@ -54,6 +59,7 @@ fn link(target: &str) -> EntityLink {
         kind: EntityKind::Element,
         block: None,
         end_block: None,
+        manual: false,
     }
 }
 
@@ -114,6 +120,55 @@ fn holders_derive_from_diffs_and_the_rows_match_the_text() {
     assert_eq!(embeds.len(), 1);
     assert_eq!(embeds[0].kind, RefKind::Embed);
     assert_eq!(embeds[0].target_kind, "asset");
+    h.close();
+    lib.close().unwrap();
+}
+
+/// `kernel-v5.md` §16: a link picked with @ is indexed as such (`Mention`),
+/// apart from the automatic ones (`Link`), so readers can count it whatever
+/// the switches of automatic linking say; the same paragraph may hold both.
+#[test]
+fn links_picked_with_at_are_indexed_apart_from_the_automatic_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let (lib, _deriver) = open(dir.path(), true);
+    let id = DocId::parse("node:c1").unwrap();
+    let h = open_doc(&lib, &id);
+    let mut p = ProseDoc::create(id.clone(), 5).unwrap();
+    write(&h, &mut p, |t| {
+        t.insert_paragraphs(0, "安娜和安娜。\n安娜。")?;
+        t.link_entity(0..2, &link("anna"))?;
+        t.link_entity(
+            3..5,
+            &EntityLink {
+                manual: true,
+                ..link("anna")
+            },
+        )?;
+        t.link_entity(7..9, &link("anna"))?;
+        Ok(())
+    });
+    assert!(h.reindex_now().unwrap());
+    let mut refs: Vec<(RefKind, u32)> = lib
+        .references_to("anna")
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.kind, r.count))
+        .collect();
+    refs.sort_by_key(|(k, c)| (k.as_str(), *c));
+    assert_eq!(
+        refs,
+        vec![
+            (RefKind::Link, 1),
+            (RefKind::Link, 1),
+            (RefKind::Mention, 1)
+        ]
+    );
+    // The value says so when read back.
+    let marks = p.view().entity_links();
+    assert_eq!(
+        marks.iter().map(|(_, l)| l.manual).collect::<Vec<_>>(),
+        vec![false, true, false]
+    );
     h.close();
     lib.close().unwrap();
 }
@@ -205,8 +260,12 @@ fn templates_are_indexed_as_empty() {
 #[test]
 fn patches_written_by_the_holder_keep_the_rows_right() {
     let dir = tempfile::tempdir().unwrap();
-    let (lib, deriver) = open(dir.path(), true);
-    let deriver = deriver.unwrap();
+    let mut options = options();
+    // This fixture drives derivation after each write. Keep the holder's
+    // background derivation from racing those explicit requests.
+    options.derive_idle = std::time::Duration::from_secs(300);
+    let deriver = attach(&mut options);
+    let lib = Library::open(dir.path(), options).unwrap();
     let id = DocId::parse("node:c2").unwrap();
     let doc_id = id.to_string();
     let h = open_doc(&lib, &id);
@@ -442,6 +501,7 @@ fn entry_body_indexes_counts_searches_and_links_across_all_formats() {
         module: Some(ModuleId::parse("m-prose").unwrap()),
         block: None,
         end_block: None,
+        manual: false,
     };
     write(&h, &mut p, |t| {
         t.set_table_cell_runs_v3(

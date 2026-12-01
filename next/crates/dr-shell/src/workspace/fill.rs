@@ -43,6 +43,48 @@ impl FillPlace {
     }
 }
 
+/// A module of an entry page filling the middle column
+/// (`custom-modules.md` §4 「铺满」, CM2): its own button at the right of
+/// its title row, Esc or the button again to leave. One fill at a time:
+/// filling a panel leaves it, filling it leaves a panel's. The page shows
+/// only its head and that module, at the paper's widest, with the bottom
+/// panel put away. Never kept: like a panel's fill. It opens and closes as
+/// a panel's fill does (CR): the paper widens and narrows, and the bottom
+/// panel slides away and back, over `motion::STRUCTURAL` (420 ms), at once
+/// under reduced motion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleFill {
+    pub entry: String,
+    /// The entry template's module.
+    pub module: String,
+}
+
+/// The module filling the middle column (in the window in front), for the
+/// views that draw it: the entry page and the module itself read it while
+/// they render.
+#[derive(Clone, Debug, Default)]
+pub struct FilledModule(pub Option<ModuleFill>);
+
+impl gpui::Global for FilledModule {}
+
+impl FilledModule {
+    /// Whether `module` of `entry` fills the middle column.
+    pub fn is(cx: &gpui::App, entry: &str, module: &str) -> bool {
+        cx.try_global::<FilledModule>()
+            .and_then(|f| f.0.as_ref())
+            .is_some_and(|f| f.entry == entry && f.module == module)
+    }
+
+    /// The entry whose module fills the middle column, and that module.
+    pub fn of(cx: &gpui::App) -> Option<ModuleFill> {
+        cx.try_global::<FilledModule>().and_then(|f| f.0.clone())
+    }
+}
+
+/// How far in from the column's edges a filling module's paper stands
+/// (the prototype's `midW - 16`).
+pub const MODULE_FILL_INSET: f32 = 8.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoonHalf {
     LeftCrescent,
@@ -58,6 +100,9 @@ pub struct FillState {
     left: anim::Tween,
     right: anim::Tween,
     bottom: anim::Tween,
+    /// How far a module filling the middle column has widened the paper
+    /// (0 its page's width, 1 the column's widest).
+    module: anim::Tween,
 }
 
 impl Default for FillState {
@@ -69,6 +114,7 @@ impl Default for FillState {
             left: anim::Tween::still(0.0),
             right: anim::Tween::still(0.0),
             bottom: anim::Tween::still(0.0),
+            module: anim::Tween::still(0.0),
         }
     }
 }
@@ -99,9 +145,28 @@ impl FillState {
         }
     }
 
+    /// How far a module filling the middle column has opened, 0–1.
+    pub fn module_progress(&self) -> f32 {
+        self.module.value(anim::now())
+    }
+
     pub fn animating(&self) -> bool {
         let now = anim::now();
-        !self.left.settled(now) || !self.right.settled(now) || !self.bottom.settled(now)
+        !self.left.settled(now)
+            || !self.right.settled(now)
+            || !self.bottom.settled(now)
+            || !self.module.settled(now)
+    }
+
+    /// A module starts filling the middle column (`on`), or stops: the
+    /// paper heads for its widest or back, as a panel's fill does.
+    fn set_module(&mut self, on: bool, reduce: bool) {
+        self.module.retarget_motion(
+            if on { 1.0 } else { 0.0 },
+            anim::now(),
+            motion::STRUCTURAL,
+            reduce,
+        );
     }
 
     pub fn reset(&mut self) {
@@ -187,12 +252,46 @@ impl Workspace {
         self.fill.custom_width()
     }
 
-    /// Right sidebar can only fill when its focused pane is `Review` or `Library`.
+    /// The left sidebar pane that expands when Fill (`铺满`) is active:
+    /// when split into two panes, only the inner (middle-adjacent) pane fills
+    /// while the outer (window-edge) pane stays intact.
+    pub(super) fn left_fill_sidebar(&self) -> Option<gpui::Entity<crate::v3::sidebar::Sidebar>> {
+        if self.left.panes.panes.len() > 1 {
+            self.v3_sidebar_secondary
+                .clone()
+                .or_else(|| self.v3_sidebar.clone())
+        } else {
+            self.v3_sidebar.clone()
+        }
+    }
+
+    /// The right sidebar pane that expands when Fill (`铺满`) is active:
+    /// when split into two panes, `panes[0]` is the inner (middle-adjacent)
+    /// pane while `panes[1]` stays fixed at the window edge.
+    pub fn right_fill_pane_id(&self) -> crate::panes::PaneId {
+        if self.right.panes.panes.len() > 1 {
+            self.right.panes.panes[0].id
+        } else {
+            self.right.panes.focused
+        }
+    }
+
+    /// The tab of the right pane that would fill (`right_fill_pane_id`).
+    pub fn right_fill_tab(&self) -> RightTab {
+        let id = self.right_fill_pane_id();
+        self.right
+            .panes
+            .panes
+            .iter()
+            .find(|p| p.id == id)
+            .map_or_else(|| self.right.panes.focused_tab(), |p| p.tab)
+    }
+
+    /// Every right-sidebar tab supports Fill (`铺满`): Review, Relations
+    /// (interactive force-directed graph), Library, Stats (whole-project
+    /// charts dashboard), and Agent (Agent Rewind timeline + chat).
     pub fn right_can_fill(&self) -> bool {
-        matches!(
-            self.right.panes.focused_tab(),
-            RightTab::Review | RightTab::Library
-        )
+        true
     }
 
     /// Maximum width a filled `side` sidebar occupies when un-narrowed: the
@@ -275,6 +374,12 @@ impl Workspace {
         if self.modal() || (place == FillPlace::Right && !self.right_can_fill()) {
             return false;
         }
+        // A page's own columns do not fill (CM3, `page_panels.rs`).
+        if place != FillPlace::Bottom && self.page_panels_shown() {
+            return false;
+        }
+        // One fill at a time: a module filling the column gives way.
+        self.set_module_fill(None, reduce, cx);
         if self.fill.active() == Some(place) {
             return true;
         }
@@ -288,7 +393,10 @@ impl Workspace {
                         layout_changed = true;
                     }
                     self.want_template_structure = false;
-                    if let Some(sb) = &self.v3_sidebar {
+                    for sb in [&self.v3_sidebar, &self.v3_sidebar_secondary]
+                        .into_iter()
+                        .flatten()
+                    {
                         sb.update(cx, |s, cx| s.leave_fill(cx));
                     }
                 }
@@ -308,6 +416,12 @@ impl Workspace {
                 if !was {
                     self.left.set_open(true, reduce);
                     layout_changed = true;
+                }
+                if self
+                    .left_fill_sidebar()
+                    .is_some_and(|sb| sb.read(cx).is_browsing_templates())
+                {
+                    self.want_template_structure = true;
                 }
                 was
             }
@@ -340,9 +454,24 @@ impl Workspace {
     }
 
     /// Exits fill back to open (`left.open` / `right.open` remains `true`).
+    ///
+    /// A filled left column draws views of its own (the Tab's filled
+    /// layout, the template structure). The keyboard in one of them (a drag
+    /// on the filled board gives it the board) would stay on a view that is
+    /// no longer drawn, where no shortcut or menu command reaches the
+    /// workspace: it goes back to the page, as when Settings closes or the
+    /// column does ([`Self::refocus`], [`Self::keyboard_to_page`]).
     pub fn exit_fill(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let reduce = self.reduce_motion(window, cx);
-        self.exit_fill_with_motion(reduce, cx)
+        let stranded = self.is_filled(FillPlace::Left)
+            && self
+                .left_fill_sidebar()
+                .is_some_and(|sidebar| sidebar.read(cx).fill_has_keyboard(window, cx));
+        let exited = self.exit_fill_with_motion(reduce, cx);
+        if exited && stranded {
+            self.keyboard_to_page(window, cx);
+        }
+        exited
     }
 
     pub fn exit_fill_in_cx(&mut self, cx: &mut Context<Self>) -> bool {
@@ -350,13 +479,21 @@ impl Workspace {
     }
 
     pub fn exit_fill_with_motion(&mut self, reduce: bool, cx: &mut Context<Self>) -> bool {
+        let module = self.module_fill.is_some();
+        self.set_module_fill(None, reduce, cx);
         let Some(prev) = self.fill.active() else {
-            return false;
+            if module {
+                cx.notify();
+            }
+            return module;
         };
         if prev == FillPlace::Left {
             self.want_template_structure = false;
             self.want_new_template = false;
-            if let Some(sb) = &self.v3_sidebar {
+            for sb in [&self.v3_sidebar, &self.v3_sidebar_secondary]
+                .into_iter()
+                .flatten()
+            {
                 sb.update(cx, |s, cx| s.leave_fill(cx));
             }
         }
@@ -391,7 +528,10 @@ impl Workspace {
                     }
                     if self.is_filled(FillPlace::Left) {
                         self.want_template_structure = false;
-                        if let Some(sb) = &self.v3_sidebar {
+                        for sb in [&self.v3_sidebar, &self.v3_sidebar_secondary]
+                            .into_iter()
+                            .flatten()
+                        {
                             sb.update(cx, |s, cx| s.leave_fill(cx));
                         }
                         self.fill.set_place(None, reduce);
@@ -435,12 +575,100 @@ impl Workspace {
         }
     }
 
+    /// The module filling the middle column, while the page in front is its
+    /// entry's (a split shows no filled module).
+    pub fn filled_module(&self) -> Option<&ModuleFill> {
+        let fill = self.module_fill.as_ref()?;
+        match self.nav.active_tab()? {
+            crate::nav::Tab::Split(_) => None,
+            tab => match &tab.focused().target {
+                Target::Entry { id, .. } if id.as_str() == fill.entry => Some(fill),
+                _ => None,
+            },
+        }
+    }
+
+    /// Fills the middle column with `module` of `entry` (its page in
+    /// front), leaving any panel's fill first.
+    pub fn fill_module(
+        &mut self,
+        entry: &str,
+        module: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.modal() {
+            return;
+        }
+        self.exit_fill(window, cx);
+        self.set_immersive(false, cx);
+        let reduce = self.reduce_motion(window, cx);
+        self.set_module_fill(
+            Some(ModuleFill {
+                entry: entry.to_owned(),
+                module: module.to_owned(),
+            }),
+            reduce,
+            cx,
+        );
+        cx.notify();
+    }
+
+    /// The module's own fill button: fills, or leaves the fill.
+    pub fn toggle_module_fill(
+        &mut self,
+        entry: &str,
+        module: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .filled_module()
+            .is_some_and(|f| f.entry == entry && f.module == module)
+        {
+            self.exit_fill(window, cx);
+            self.refocus(window, cx);
+        } else {
+            self.fill_module(entry, module, window, cx);
+        }
+    }
+
+    /// How far a module filling the middle column has opened, 0–1: it
+    /// widens the paper and puts the bottom panel away over the panels'
+    /// structural motion, and back as it leaves.
+    pub fn module_fill_progress(&self) -> f32 {
+        self.fill.module_progress()
+    }
+
+    /// `reduce`: the system's reduced motion (the paper lands at once).
+    pub(super) fn set_module_fill(
+        &mut self,
+        fill: Option<ModuleFill>,
+        reduce: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.module_fill == fill {
+            return;
+        }
+        self.fill.set_module(fill.is_some(), reduce);
+        self.module_fill = fill.clone();
+        cx.set_global(FilledModule(fill));
+    }
+
+    /// A module fill whose page is no longer in front ends (fills are not
+    /// kept).
+    pub(super) fn prune_module_fill(&mut self, cx: &mut Context<Self>) {
+        if self.module_fill.is_some() && self.filled_module().is_none() {
+            self.set_module_fill(None, self.editor_reduce, cx);
+        }
+    }
+
     /// Fills the left sidebar and switches it into `模板结构` (`W12Template`, `W30Home`).
     pub fn open_template_structure(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.enter_fill(FillPlace::Left, window, cx) {
             return;
         }
-        if let Some(sb) = self.v3_sidebar.clone() {
+        if let Some(sb) = self.left_fill_sidebar() {
             sb.update(cx, |s, cx| s.enter_structure(window, cx));
         } else {
             self.want_template_structure = true;
@@ -455,7 +683,7 @@ impl Workspace {
         if !self.is_filled(FillPlace::Left) {
             return;
         }
-        if let Some(sb) = self.v3_sidebar.clone() {
+        if let Some(sb) = self.left_fill_sidebar() {
             sb.update(cx, |s, cx| {
                 s.enter_structure(window, cx);
                 s.new_structure_template(window, cx);
@@ -472,8 +700,7 @@ impl Workspace {
     pub(super) fn close_fill_panel(&mut self, cx: &mut Context<Self>) -> bool {
         self.is_filled(FillPlace::Left)
             && self
-                .v3_sidebar
-                .clone()
+                .left_fill_sidebar()
                 .is_some_and(|sb| sb.update(cx, |s, cx| s.close_structure_panel(cx)))
     }
 

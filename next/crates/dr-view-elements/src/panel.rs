@@ -16,12 +16,16 @@ pub mod v3 {
         book::Book,
         nav::{Open, Target},
         strings::t,
-        v3::{DisplaySurface, EntryDrag, LevelHost, ROOT_LEVEL, Rendered, entry_target},
+        v3::{
+            DisplaySurface, EntryDrag, LevelHost, ROOT_LEVEL, Rendered, UnreadBadge,
+            card::EntryAction, entry_action, entry_or_subtree_badge, entry_target,
+            format_short_words, unread_badges,
+        },
     };
     use dr_ui::{
         Theme,
         components::{
-            CardKeys, DraggedPill, Pill, SandCell, Segmented,
+            CardKeys, DraggedPill, PanelIconButton, Pill, SandCell, Segmented,
             cell::{RING_RIM, ring_tone},
             hover_card, overlay,
         },
@@ -65,6 +69,13 @@ pub mod v3 {
             id: String,
             members: Vec<String>,
         },
+        /// A left-column Tab's last section, 「最近删除」 (`kernel-v5.md` §16,
+        /// 一甲 2026-11-21): its head with how many entries it holds…
+        TrashHead {
+            count: usize,
+        },
+        /// … and one of its rows (`dr_shell::v3::trash`).
+        Trashed(dr_shell::v3::trash::TrashRow),
     }
 
     /// What lives under `level` and what is attached to it (the outermost
@@ -333,7 +344,7 @@ pub mod v3 {
                                 .is_some_and(|lib| lib.library() as *const _ as usize == identity)
                         {
                             let text = t(cx, keys::common::SAVE_FAILED);
-                            ws.toast(text, cx);
+                            ws.toast_error(text, cx);
                         }
                     })
                     .ok();
@@ -529,6 +540,7 @@ pub mod v3 {
         /// keyboard on that row.
         switch_wait: Option<SwitchWait>,
         card_keys: Option<Entity<CardKeys>>,
+        sidebar_cards: hover_card::SidebarCards,
         /// The grid's tiles as last drawn, by stop.
         tile_bounds: RefCell<HashMap<String, Entity<Option<Bounds<Pixels>>>>>,
         me: WeakEntity<Self>,
@@ -539,6 +551,22 @@ pub mod v3 {
         /// redraw with the same book does neither (T9 review).
         rebuilds: usize,
         timestamp_reads: usize,
+        /// The widest tile name of the display's grid lines, in
+        /// `name_units`: one least width for every line, so the lines'
+        /// tiles share columns (UP, P4).
+        tile_units: f32,
+        /// The list body's drawn width and current body font size. Row
+        /// grouping follows this width as the column grows or shrinks.
+        tile_space: Option<(f32, f32)>,
+        /// A left-column Tab's 「最近删除」: whether it is open (it opens
+        /// open), and which of its rows are opened to what went in with
+        /// them (none at first).
+        pub trash_open: bool,
+        pub trash_unfolded: BTreeSet<String>,
+        /// An entry just restored from it: once the book has it back, the
+        /// tree opens down to its row and scrolls it into view (its row
+        /// flashes, `dr_shell::v3::trash::flashing`).
+        reveal: Option<String>,
     }
 
     /// Opt-in native draw timings for the G2 milestone. No prose, IDs, paths
@@ -648,9 +676,14 @@ pub mod v3 {
             (this.walks(), this.focus.clone())
         };
         let refresh = weak.clone();
-        let part = Rendered::new(view).on_refresh(move |book, cx| {
-            let _ = refresh.update(cx, |this, cx| this.refresh(book, cx));
-        });
+        let collapse_all = weak.clone();
+        let part = Rendered::new(view)
+            .on_refresh(move |book, cx| {
+                let _ = refresh.update(cx, |this, cx| this.refresh(book, cx));
+            })
+            .on_toggle_collapse_all(move |cx| {
+                let _ = collapse_all.update(cx, |this, cx| this.collapse_or_expand_all(cx));
+            });
         match focus.filter(|_| walks) {
             // A left-column Tab's list or grid: the keyboard walks it (KB).
             Some(focus) => {
@@ -726,6 +759,7 @@ pub mod v3 {
                 card_row: None,
                 switch_wait: None,
                 card_keys: None,
+                sidebar_cards: Default::default(),
                 tile_bounds: RefCell::default(),
                 me: WeakEntity::new_invalid(),
                 _observers: Vec::new(),
@@ -733,9 +767,78 @@ pub mod v3 {
                 scroll: ScrollHandle::new(),
                 rebuilds: 0,
                 timestamp_reads,
+                tile_units: 0.0,
+                tile_space: None,
+                trash_open: true,
+                trash_unfolded: BTreeSet::new(),
+                reveal: None,
             };
             this.rebuild();
             this
+        }
+        /// What this list's Tab is mounted on, when it is a left-column
+        /// Tab's tree (its 「最近删除」 lists what was deleted from it).
+        fn trash_mount(&self) -> Option<dr_workspace::commands::v3::types::TabMount> {
+            use dr_workspace::commands::v3::types::TabMount;
+            (self.host.surface == DisplaySurface::Sidebar && self.display != Display::Board).then(
+                || {
+                    if self.host.level == ROOT_LEVEL {
+                        TabMount::Root
+                    } else {
+                        TabMount::Entry {
+                            entry: self.host.level.clone(),
+                        }
+                    }
+                },
+            )
+        }
+        /// The section's name in element ids: the Tab's entry, or `all`.
+        fn trash_scope(&self) -> &str {
+            if self.host.level == ROOT_LEVEL {
+                "all"
+            } else {
+                &self.host.level
+            }
+        }
+        /// Folds or unfolds the section (its head).
+        pub fn toggle_trash(&mut self, cx: &mut Context<Self>) {
+            self.trash_open = !self.trash_open;
+            self.rebuild();
+            cx.notify();
+        }
+        /// Opens or closes a deleted row to what went in with it.
+        pub fn toggle_trashed(&mut self, id: &str, cx: &mut Context<Self>) {
+            if !self.trash_unfolded.remove(id) {
+                self.trash_unfolded.insert(id.to_owned());
+            }
+            self.rebuild();
+            cx.notify();
+        }
+        /// `id` was restored from the section: show it where it now is.
+        pub fn reveal_restored(&mut self, id: &str, cx: &mut Context<Self>) {
+            self.reveal = Some(id.to_owned());
+            self.rebuild();
+            cx.notify();
+        }
+        /// The entry waiting to be shown, once the book has it back: every
+        /// row above it opens, and it is handed back for its row to be
+        /// scrolled into view.
+        fn take_reveal(&mut self) -> Option<String> {
+            let id = self.reveal.clone()?;
+            let v = self.host.page.book.v3()?;
+            v.entry(&id)?;
+            self.reveal = None;
+            let mut at = v.entry(&id).and_then(|e| e.parent.clone());
+            let mut guard = 0;
+            while let Some(parent) = at {
+                self.folded.remove(&parent);
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+                at = v.entry(&parent).and_then(|e| e.parent.clone());
+            }
+            Some(id)
         }
         /// How many times the rows were built (sorted, remeasured) and the
         /// update times read since the list was made.
@@ -827,13 +930,15 @@ pub mod v3 {
             }
             cx.notify();
         }
+        /// How many tiles a grid line holds.
+        fn tiles_per_row(&self, depth: usize) -> usize {
+            self.tile_space.map_or(1, |(width, body)| {
+                super::tile_columns(width - depth as f32 * 14.0, self.tile_units, body).0
+            })
+        }
         fn rebuild(&mut self) {
             self.rebuilds += 1;
-            let columns = if self.host.surface == DisplaySurface::Sidebar {
-                2
-            } else {
-                4
-            };
+            let reveal = self.take_reveal();
             let rows = rows_sorted(
                 &self.host.page.book,
                 &self.host.level,
@@ -842,14 +947,67 @@ pub mod v3 {
                 self.sort,
                 &self.updated,
                 &self.folded,
-                columns,
+                usize::MAX,
             );
+            self.tile_units = self
+                .host
+                .page
+                .book
+                .v3()
+                .map(|v| {
+                    rows.iter()
+                        .filter_map(|row| match row {
+                            Row::Tiles { ids, .. } => Some(ids),
+                            _ => None,
+                        })
+                        .flatten()
+                        .filter_map(|id| v.entry(id))
+                        .map(|e| super::name_units(&e.title))
+                        .fold(0.0, f32::max)
+                })
+                .unwrap_or(0.0);
+            // Keep virtualized rows, but group their tiles by the width
+            // actually available, not a fixed two/four columns. All lines
+            // use the same least width, including a short last line.
+            let mut rows: Vec<Row> = rows
+                .into_iter()
+                .flat_map(|row| match row {
+                    Row::Tiles { ids, depth } => ids
+                        .chunks(self.tiles_per_row(depth))
+                        .map(|ids| Row::Tiles {
+                            ids: ids.to_vec(),
+                            depth,
+                        })
+                        .collect(),
+                    row => vec![row],
+                })
+                .collect();
+            // The Tab's last section: what was deleted from it.
+            if let Some(mount) = self.trash_mount()
+                && let Some(v) = self.host.page.book.v3()
+                && let Some((count, trashed)) =
+                    dr_shell::v3::trash::section(v, &mount, &self.trash_unfolded)
+            {
+                rows.push(Row::TrashHead { count });
+                if self.trash_open {
+                    rows.extend(trashed.into_iter().map(Row::Trashed));
+                }
+            }
             // Keep the visible entry anchored when a book event inserts or
             // removes rows above it. reset() alone clears GPUI's anchor.
             if *self.rows != rows {
                 let mut offset = self.list.logical_scroll_top();
                 if let Some(row) = self.rows.get(offset.item_ix)
-                    && let Some(index) = rows.iter().position(|next| next == row)
+                    && let Some(index) = rows.iter().position(|next| match (row, next) {
+                        (
+                            Row::Tiles { ids, depth },
+                            Row::Tiles {
+                                ids: next,
+                                depth: next_depth,
+                            },
+                        ) => depth == next_depth && ids.first().is_some_and(|id| next.contains(id)),
+                        _ => next == row,
+                    })
                 {
                     offset.item_ix = index;
                 }
@@ -860,6 +1018,17 @@ pub mod v3 {
             } else {
                 // Tile names can change wrapping without changing row IDs.
                 self.list.remeasure_items(0..rows.len());
+            }
+            // An entry just back from 「最近删除」: its row in view.
+            if let Some(id) = reveal
+                && let Some(index) = self.rows.iter().position(|row| match row {
+                    Row::Entry { id: e, .. } | Row::Member { id: e, .. } => *e == id,
+                    Row::Tiles { ids, .. } => ids.contains(&id),
+                    Row::Island { id: e, members } => *e == id || members.contains(&id),
+                    Row::TrashHead { .. } | Row::Trashed(_) => false,
+                })
+            {
+                self.list.scroll_to_reveal_item(index);
             }
             self.restop();
         }
@@ -888,6 +1057,45 @@ pub mod v3 {
             cx.notify();
         }
 
+        /// Collapses every foldable level inside this tab if any is currently
+        /// expanded; otherwise expands them all.
+        pub fn collapse_or_expand_all(&mut self, cx: &mut Context<Self>) {
+            let Some(v) = self.host.page.book.v3() else {
+                return;
+            };
+            let mut foldable: Vec<String> = Vec::new();
+            let mut stack: Vec<String> = match below(v, &self.host.level) {
+                Some((children, members)) => children.into_iter().chain(members).collect(),
+                None => Vec::new(),
+            };
+            let mut visited = BTreeSet::new();
+            while let Some(id) = stack.pop() {
+                if !visited.insert(id.clone()) {
+                    continue;
+                }
+                if let Some(level) = v.levels.get(&id)
+                    && (!level.children.is_empty() || !level.members.is_empty())
+                {
+                    foldable.push(id);
+                    stack.extend(level.children.iter().cloned());
+                    stack.extend(level.members.iter().cloned());
+                }
+            }
+            if foldable.is_empty() {
+                return;
+            }
+            let any_open = foldable.iter().any(|id| !self.folded.contains(id));
+            if any_open {
+                self.folded.extend(foldable);
+            } else {
+                for id in foldable {
+                    self.folded.remove(&id);
+                }
+            }
+            self.rebuild();
+            cx.notify();
+        }
+
         // The keyboard (KB, `kernel-v5.md` §15 item 48): a left-column Tab's
         // list or grid. ↑↓ walk the rows and stop at either end (↑ on the
         // first goes to the Tab row); → unfolds, then goes to the first row
@@ -901,7 +1109,15 @@ pub mod v3 {
         /// or grid (not a board, islands, the book, an entry page's lists).
         pub fn walks(&self) -> bool {
             self.host.surface == DisplaySurface::Sidebar
-                && matches!(self.display, Display::List | Display::Grid)
+                && (matches!(self.display, Display::List | Display::Grid)
+                    // P10 changes the compact presentation, not KB's
+                    // existing choice to walk a grid by its drawn cells.
+                    || (self.display == Display::Islands
+                        && self.host.page.book.v3().is_some_and(|v| {
+                            v.levels.get(&self.host.level).is_some_and(|level| {
+                                level.settings.display == "grid"
+                            })
+                        })))
         }
 
         /// Whether the keyboard walks it now: not while the left column
@@ -1045,7 +1261,36 @@ pub mod v3 {
                             });
                         }
                     }
-                    Row::Island { .. } => {}
+                    Row::Island { id, members } => {
+                        let parent = parent_at(&above, 0);
+                        let key = stop_key(parent.as_deref(), id, false);
+                        above.clear();
+                        out.push(KeyStop {
+                            key: key.clone(),
+                            id: id.clone(),
+                            parent,
+                            holds: true,
+                            folded: self.folded.contains(id),
+                            hung: false,
+                            list_row: Some(i),
+                            tile: false,
+                        });
+                        for member in members {
+                            out.push(KeyStop {
+                                key: stop_key(Some(&key), member, false),
+                                id: member.clone(),
+                                parent: Some(key.clone()),
+                                holds: false,
+                                folded: false,
+                                hung: false,
+                                list_row: Some(i),
+                                tile: true,
+                            });
+                        }
+                    }
+                    // 「最近删除」 is the pointer's: the keyboard's walk is
+                    // the tree's (KB), and the section was not drawn for it.
+                    Row::TrashHead { .. } | Row::Trashed(_) => {}
                 }
             }
             out
@@ -1162,7 +1407,7 @@ pub mod v3 {
             let Some((i, stop)) = self.keyed(window, cx) else {
                 return;
             };
-            if stop.tile && self.display == Display::Grid {
+            if stop.tile {
                 return self.grid_step(GridStep::Up, i, &stop, cx);
             }
             if i == 0 {
@@ -1186,7 +1431,7 @@ pub mod v3 {
             let Some((i, stop)) = self.keyed(window, cx) else {
                 return;
             };
-            if stop.tile && self.display == Display::Grid {
+            if stop.tile {
                 return self.grid_step(GridStep::Down, i, &stop, cx);
             }
             if let Some(next) = self.stops.get(i + 1) {
@@ -1199,7 +1444,7 @@ pub mod v3 {
             let Some((i, stop)) = self.keyed(window, cx) else {
                 return;
             };
-            if stop.tile && self.display == Display::Grid {
+            if stop.tile {
                 return self.grid_step(GridStep::Right, i, &stop, cx);
             }
             if stop.holds && stop.folded {
@@ -1221,7 +1466,7 @@ pub mod v3 {
             let Some((i, stop)) = self.keyed(window, cx) else {
                 return;
             };
-            if stop.tile && self.display == Display::Grid {
+            if stop.tile {
                 return self.grid_step(GridStep::Left, i, &stop, cx);
             }
             if stop.holds && !stop.folded && stop.list_row.is_some() {
@@ -1614,9 +1859,12 @@ pub mod v3 {
             let (mark, color) = self.host.page.book.mark(&target);
             let weak = self.host.page.workspace.clone();
             let card_ws = weak.upgrade();
+            // A row just back from 「最近删除」 flashes once.
             let selected = card_ws
                 .as_ref()
-                .is_some_and(|ws| ws.read(cx).nav.is_selected(&target));
+                .is_some_and(|ws| ws.read(cx).nav.is_selected(&target))
+                || (self.host.surface.is_sidebar()
+                    && dr_shell::v3::trash::flashing(id, window, cx));
             // The keyboard (KB): its row lit, the card it opened.
             let key = key.filter(|_| self.walks()).map(str::to_owned);
             let lit = key.is_some()
@@ -1737,7 +1985,95 @@ pub mod v3 {
                     .into_any_element()
             } else {
                 let theme = Theme::of(window, cx);
-                SandCell::new(cell_id, entry.title.clone())
+                let p = theme.palette;
+                let s = theme.scale;
+                let (words, muted_row, unread_badge, updated_tag) = self
+                    .host
+                    .page
+                    .book
+                    .v3()
+                    .map(|v| {
+                        let w = v.entry_words(id);
+                        let muted = v.is_resting_or_discarded(id);
+                        let badges = unread_badges(&self.host.page.library, cx);
+                        let unread = if self.folded.contains(id) {
+                            entry_or_subtree_badge(v, id, &badges)
+                        } else {
+                            badges.get(id).copied()
+                        };
+                        let updated = (self.sort == SortOrder::Updated)
+                            .then(|| {
+                                self.updated.get(id).map(|(ms, _)| *ms).or_else(|| {
+                                    v.entry(id)
+                                        .and_then(|e| e.updated_at.or(e.created_at))
+                                        .map(|s| s.saturating_mul(1000))
+                                })
+                            })
+                            .flatten()
+                            .filter(|&ms| ms > 0)
+                            .and_then(|ms| {
+                                let dt = chrono::DateTime::from_timestamp_millis(ms)?;
+                                Some(dt.with_timezone(&chrono::Local).format("%m/%d").to_string())
+                            });
+                        (w, muted, unread, updated)
+                    })
+                    .unwrap_or((0, false, None, None));
+                let trailing_meta = (self.host.surface.is_sidebar()
+                    && (words > 0 || unread_badge.is_some() || updated_tag.is_some()))
+                .then(|| {
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .when_some(unread_badge, |el, kind| {
+                            let (glyph, tint, label_key) = match kind {
+                                UnreadBadge::Agent => ("A", p.accent, keys::v3_shell::AGENT_UNREAD),
+                                UnreadBadge::External => (
+                                    "M",
+                                    dr_ui::tokens::Rgb::hex(0x3b82f6),
+                                    keys::v3_shell::EXTERNAL_UNREAD,
+                                ),
+                            };
+                            let badge_label = t(cx, label_key);
+                            el.child(
+                                div()
+                                    .id(SharedString::from(format!(
+                                        "g2-unread-{}-{scope}-{id}",
+                                        self.host.level
+                                    )))
+                                    .role(gpui::Role::Label)
+                                    .aria_label(badge_label.clone())
+                                    .tooltip(dr_ui::components::tooltip::tooltip(badge_label))
+                                    .px(px(4.0))
+                                    .rounded(px(3.0))
+                                    .bg(tint.alpha(0.16))
+                                    .text_color(tint.solid())
+                                    .font_role(Role::Index)
+                                    .type_px(10.0, 13.0)
+                                    .child(glyph),
+                            )
+                        })
+                        .when(words > 0, |el| {
+                            el.child(
+                                div()
+                                    .font_role(Role::Index)
+                                    .type_px(s.caption, s.line_caption)
+                                    .text_color(p.ink(4).solid())
+                                    .child(format_short_words(words)),
+                            )
+                        })
+                        .when_some(updated_tag, |el, tag| {
+                            el.child(
+                                div()
+                                    .font_role(Role::Index)
+                                    .type_px(s.caption, s.line_caption)
+                                    .text_color(p.ink(4).solid())
+                                    .child(tag),
+                            )
+                        })
+                });
+                let cell = SandCell::new(cell_id, entry.title.clone())
                     .mark(mark)
                     .color_opt(color)
                     .selected(selected)
@@ -1763,20 +2099,44 @@ pub mod v3 {
                             )
                         },
                     )
-                    .into_any_element()
+                    .when_some(trailing_meta, |cell, meta| cell.child(meta));
+                if muted_row {
+                    div().w_full().opacity(0.62).child(cell).into_any_element()
+                } else {
+                    cell.into_any_element()
+                }
             };
-            let cell = if let Some(ws) = card_ws {
-                dr_shell::workspace::page_hover_card_keyed(
-                    format!("g2-card-{}-{scope}-{id}", self.host.level),
+            let card_id = format!("g2-card-{}-{scope}-{id}", self.host.level);
+            let cell = match card_ws {
+                Some(ws) if self.host.surface.is_sidebar() => {
+                    let me = self.me.clone();
+                    let hovered_row = key.clone();
+                    let card = hover_card::SidebarCard {
+                        cards: self.sidebar_cards.clone(),
+                        on_pointer_open: Some(Rc::new(move |window, cx| {
+                            let _ = me.update(cx, |this, cx| {
+                                if let Some(open_row) = this.card_row(cx)
+                                    && Some(open_row) != hovered_row.as_deref()
+                                    && this.has_keyboard(window, cx)
+                                {
+                                    this.card_close(window, cx);
+                                }
+                            });
+                        })),
+                    };
+                    dr_shell::workspace::sidebar_page_hover_card(
+                        card_id, cell, &target, &ws, card_keys, card, cx,
+                    )
+                }
+                Some(ws) => dr_shell::workspace::page_hover_card(
+                    card_id,
                     cell,
                     &target,
                     &ws,
                     Default::default(),
-                    card_keys,
                     cx,
-                )
-            } else {
-                cell.into_any_element()
+                ),
+                None => cell,
             };
             let bounds = overlay::use_bounds(
                 SharedString::from(format!("g2-drop-bounds-{}-{scope}-{id}", self.host.level)),
@@ -1898,7 +2258,7 @@ pub mod v3 {
                 .min_w_0()
                 .when(tile, |el| {
                     el.min_w(px(super::tile_basis(&entry.title, body_px)))
-                        .max_w(px(172.0))
+                        .max_w(px(super::TILE_WIDEST))
                         .flex_1()
                 })
                 .on_mouse_down(MouseButton::Left, move |event, _, cx| {
@@ -1998,6 +2358,44 @@ pub mod v3 {
                 .child(cell)
                 .into_any_element()
         }
+        /// The compact index's columns (UP, kernel-v5 §15 item 50, P4):
+        /// tiles of one width, as many to a line as it holds (`cap`, when
+        /// the rows were cut to a count) and as fit, the last line from the
+        /// left. The widest name (`units`) sets the least width, so a name
+        /// is cut only past a tile's widest; a column is no wider than that,
+        /// so the columns stand together from the left. The line's width is last
+        /// frame's (`None` before it is drawn: the tiles then size as
+        /// before); a change draws again.
+        fn tile_columns(
+            &self,
+            key: String,
+            units: f32,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (Option<f32>, AnyElement) {
+            let body_px = Theme::of(window, cx).scale.body;
+            let cell = window.use_keyed_state(SharedString::from(key), cx, |_, _| None::<f32>);
+            let width = cell
+                .read(cx)
+                .map(|w| super::tile_columns(w, units, body_px).1);
+            let probe = canvas(
+                move |bounds, window, cx| {
+                    let w = f32::from(bounds.size.width);
+                    if *cell.read(cx) != Some(w) {
+                        cell.update(cx, |c, _| *c = Some(w));
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .into_any_element();
+            (width, probe)
+        }
+
         fn row(
             &self,
             row: &Row,
@@ -2014,14 +2412,21 @@ pub mod v3 {
                         Row::Member { host, .. } => Some(host.as_str()),
                         _ => None,
                     };
-                    let mut row = div().flex().items_center().min_w_0().w_full();
-                    if self
+                    let is_level_row = self
                         .host
                         .page
                         .book
                         .v3()
-                        .is_some_and(|v| v.levels.contains_key(id))
-                    {
+                        .is_some_and(|v| v.levels.contains_key(id));
+                    let row_group: SharedString = format!("g2-row-grp-{scope}-{id}").into();
+                    let mut row = div()
+                        .id(row_group.clone())
+                        .group(row_group.clone())
+                        .flex()
+                        .items_center()
+                        .min_w_0()
+                        .w_full();
+                    if is_level_row {
                         let weak = entity.downgrade();
                         let id = id.clone();
                         let folded = self.folded.contains(&id);
@@ -2073,6 +2478,37 @@ pub mod v3 {
                                 }),
                         );
                     }
+                    let quick_add = (self.host.surface.is_sidebar() && is_level_row)
+                        .then(|| {
+                            let target = entry_target(id)?;
+                            let ws = self.host.page.workspace.upgrade()?;
+                            let menu_host = dr_shell::pages::PageMenuHost::of(&ws, cx);
+                            let run = entry_action(EntryAction::New, &target, &menu_host, cx)?;
+                            Some(
+                                div()
+                                    .flex_none()
+                                    .opacity(0.0)
+                                    .group_hover(row_group, |st| st.opacity(1.0))
+                                    .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        PanelIconButton::new(
+                                            SharedString::from(format!("g2-add-{scope}-{id}")),
+                                            Icon::Plus,
+                                        )
+                                        .label(t(cx, keys::v3_shell::NEW_ENTRY))
+                                        .on_click(
+                                            move |_, window, cx| {
+                                                cx.stop_propagation();
+                                                run(window, cx);
+                                            },
+                                        ),
+                                    ),
+                            )
+                        })
+                        .flatten();
                     let key = list_row.and_then(|i| self.stop_of(i, id));
                     row.child(div().flex_1().min_w_0().child(self.entry_at(
                         id,
@@ -2085,24 +2521,40 @@ pub mod v3 {
                         window,
                         cx,
                     )))
+                    .children(quick_add)
                     .into_any_element()
                 }
-                Row::Tiles { ids, depth } => div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_1()
-                    .py_1()
-                    .pl(px(*depth as f32 * 14.0))
-                    .children(ids.iter().map(|id| {
-                        let key = list_row.and_then(|i| self.stop_of(i, id));
-                        self.entry_scoped(id, true, scope, key.as_deref(), window, cx)
-                    }))
-                    .into_any_element(),
+                Row::Tiles { ids, depth } => {
+                    let inset = *depth as f32 * 14.0;
+                    let width = self
+                        .tile_space
+                        .map(|(w, body)| super::tile_columns(w - inset, self.tile_units, body).1);
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(super::TILE_GAP))
+                        .py_1()
+                        .pl(px(inset))
+                        .children(ids.iter().map(|id| {
+                            let key = list_row.and_then(|i| self.stop_of(i, id));
+                            super::in_column(
+                                width,
+                                self.entry_scoped(id, true, scope, key.as_deref(), window, cx),
+                            )
+                        }))
+                        .into_any_element()
+                }
                 Row::Island { id, members } => {
                     let color = entry_target(id)
                         .and_then(|t| self.host.page.book.mark(&t).1)
                         .unwrap_or(theme.palette.accent);
                     div()
+                        .debug_selector({
+                            let id = id.clone();
+                            move || format!("g2-island-{id}")
+                        })
                         .relative()
                         .mx_2()
                         .my_2()
@@ -2118,22 +2570,113 @@ pub mod v3 {
                                 id: id.clone(),
                                 depth: 0,
                             },
-                            None,
+                            list_row,
                             entity,
                             scope,
                             window,
                             cx,
                         ))
-                        .child(
-                            div().flex().flex_wrap().gap_1().children(
-                                members
-                                    .iter()
-                                    .map(|id| self.entry_scoped(id, true, scope, None, window, cx)),
-                            ),
-                        )
+                        .child({
+                            let units = self
+                                .host
+                                .page
+                                .book
+                                .v3()
+                                .map(|v| {
+                                    members
+                                        .iter()
+                                        .filter_map(|id| v.entry(id))
+                                        .map(|e| super::name_units(&e.title))
+                                        .fold(0.0, f32::max)
+                                })
+                                .unwrap_or(0.0);
+                            let (width, probe) = self.tile_columns(
+                                format!("g2-island-tiles-{}-{scope}-{id}", self.host.level),
+                                units,
+                                window,
+                                cx,
+                            );
+                            div()
+                                .relative()
+                                .w_full()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(super::TILE_GAP))
+                                .child(probe)
+                                .children(members.iter().map(|id| {
+                                    let key = list_row.and_then(|i| self.stop_of(i, id));
+                                    super::in_column(
+                                        width,
+                                        self.entry_scoped(
+                                            id,
+                                            true,
+                                            scope,
+                                            key.as_deref(),
+                                            window,
+                                            cx,
+                                        ),
+                                    )
+                                }))
+                        })
                         .into_any_element()
                 }
+                Row::TrashHead { count } => {
+                    let weak = entity.downgrade();
+                    let empty_action = self.trash_mount().map(|mount| {
+                        let host = self.host.page.clone();
+                        Rc::new(move |_: &mut Window, cx: &mut App| {
+                            dr_shell::v3::trash::purge_mount(&host, &mount, cx);
+                        }) as Rc<dyn Fn(&mut Window, &mut App)>
+                    });
+                    let head = dr_shell::v3::trash::head_with_empty(
+                        self.trash_scope(),
+                        *count,
+                        self.trash_open,
+                        move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| this.toggle_trash(cx));
+                        },
+                        empty_action,
+                        window,
+                        cx,
+                    );
+                    self.pointer_only(head)
+                }
+                Row::Trashed(row) => {
+                    let (fold, restored) = (entity.downgrade(), entity.downgrade());
+                    let hooks = dr_shell::v3::trash::RowHooks {
+                        fold: Rc::new(move |id: &str, cx: &mut App| {
+                            let _ = fold.update(cx, |this, cx| this.toggle_trashed(id, cx));
+                        }),
+                        restored: Rc::new(move |id: &str, cx: &mut App| {
+                            let _ = restored.update(cx, |this, cx| this.reveal_restored(id, cx));
+                        }),
+                    };
+                    let row = dr_shell::v3::trash::row(
+                        &self.host.page,
+                        self.trash_scope(),
+                        row,
+                        self.trash_unfolded.contains(&row.id),
+                        self.sidebar_cards.clone(),
+                        hooks,
+                        window,
+                        cx,
+                    );
+                    self.pointer_only(row)
+                }
             }
+        }
+        /// 「最近删除」 is the pointer's: a press on it is a press on a row,
+        /// not on the tree's blank space, so the keyboard stays where it was
+        /// (the tree's press would land it on the first row).
+        fn pointer_only(&self, el: AnyElement) -> AnyElement {
+            let pressing = self.me.clone();
+            div()
+                .w_full()
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    let _ = pressing.update(cx, |this, _| this.pressing_row = true);
+                })
+                .child(el)
+                .into_any_element()
         }
         fn board(&self, window: &mut Window, cx: &mut App) -> AnyElement {
             let ids = board_ids(&self.host.page.book, &self.host.level, self.host.surface);
@@ -2391,12 +2934,64 @@ pub mod v3 {
             };
             root.child(
                 div()
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .h_full()
                     .min_h_0()
                     .overflow_hidden()
+                    .when(
+                        matches!(self.display, Display::Grid | Display::Islands),
+                        |el| {
+                            let weak = cx.weak_entity();
+                            let previous = self.tile_space;
+                            let body = Theme::of(window, cx).scale.body;
+                            el.child(
+                                canvas(
+                                    move |bounds, _, cx| {
+                                        let space = (f32::from(bounds.size.width), body);
+                                        if space.0 > 0.0 && previous != Some(space) {
+                                            cx.defer(move |cx| {
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    if this.tile_space != Some(space) {
+                                                        let regroup = this.rows.iter().any(|row| {
+                                                            let Row::Tiles { depth, .. } = row
+                                                            else {
+                                                                return false;
+                                                            };
+                                                            this.tiles_per_row(*depth)
+                                                                != super::tile_columns(
+                                                                    space.0 - *depth as f32 * 14.0,
+                                                                    this.tile_units,
+                                                                    space.1,
+                                                                )
+                                                                .0
+                                                        });
+                                                        this.tile_space = Some(space);
+                                                        if regroup {
+                                                            this.rebuild();
+                                                        } else {
+                                                            // Resizing within a column count only
+                                                            // remeasures, without sorting the book.
+                                                            this.list.remeasure_items(
+                                                                0..this.rows.len(),
+                                                            );
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                });
+                                            });
+                                        }
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0()
+                                .size_full(),
+                            )
+                        },
+                    )
                     .child(body),
             )
             .into_any_element()
@@ -2410,8 +3005,13 @@ pub mod v3 {
 /// 12.5px a character, short of the 16px of the standard size, so a
 /// four-character name (「周记面馆」) was cut to 「周记…」 with room beside it.
 pub fn tile_basis(name: &str, body_px: f32) -> f32 {
-    let units: f32 = name
-        .chars()
+    units_basis(name_units(name), body_px)
+}
+
+/// A name's width in ems: a CJK character a full em, Latin about 0.62, a
+/// space 0.35.
+fn name_units(name: &str) -> f32 {
+    name.chars()
         .map(|c| {
             if c == ' ' {
                 0.35
@@ -2421,8 +3021,43 @@ pub fn tile_basis(name: &str, body_px: f32) -> f32 {
                 1.0
             }
         })
-        .sum();
-    (TILE_CHROME + units * body_px).clamp(80.0, 172.0)
+        .sum()
+}
+
+/// A tile's least width for a name `units` ems wide.
+fn units_basis(units: f32, body_px: f32) -> f32 {
+    (TILE_CHROME + units * body_px).clamp(80.0, TILE_WIDEST)
+}
+
+/// A tile's widest: a longer name is cut.
+const TILE_WIDEST: f32 = 172.0;
+
+/// The gap between a compact index's tiles.
+const TILE_GAP: f32 = 4.0;
+
+/// As many equal columns as fit; spare space stays after the last column.
+fn tile_columns(width: f32, units: f32, body_px: f32) -> (usize, f32) {
+    let width = width.max(0.0);
+    let least = units_basis(units, body_px);
+    let count = ((width + TILE_GAP) / (least + TILE_GAP)).floor().max(1.0);
+    let cell = ((width - (count - 1.0) * TILE_GAP) / count)
+        .floor()
+        .min(TILE_WIDEST);
+    (count as usize, cell)
+}
+
+/// A tile in its column: `width` wide when the line's columns are known.
+fn in_column(width: Option<f32>, tile: gpui::AnyElement) -> gpui::AnyElement {
+    use gpui::{IntoElement as _, ParentElement as _, Styled as _};
+    match width {
+        Some(w) => gpui::div()
+            .flex_none()
+            .w(gpui::px(w))
+            .overflow_hidden()
+            .child(tile)
+            .into_any_element(),
+        None => tile,
+    }
 }
 
 /// A tile's width besides its name: the 8px insets either side, the 10px

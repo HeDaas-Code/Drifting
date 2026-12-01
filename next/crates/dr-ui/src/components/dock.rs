@@ -52,6 +52,10 @@ pub struct DockMark {
     pub color: Option<Rgb>,
     /// A preview: hollow.
     pub hollow: bool,
+    /// A brush icon drawn in the kind's mark's place (a module's workbench:
+    /// 「线装」, the one mark every module has), in the ink a pill's icon
+    /// takes; the dock still groups the tab by `kind`'s family.
+    pub icon: Option<sand::Icon>,
 }
 
 impl DockMark {
@@ -60,11 +64,18 @@ impl DockMark {
             kind,
             color,
             hollow: false,
+            icon: None,
         }
     }
 
     pub fn hollow(mut self, hollow: bool) -> DockMark {
         self.hollow = hollow;
+        self
+    }
+
+    /// Drawn as `icon` instead of the kind's mark.
+    pub fn icon(mut self, icon: sand::Icon) -> DockMark {
+        self.icon = Some(icon);
         self
     }
 }
@@ -124,6 +135,9 @@ pub struct DockState {
     collapse: Option<Task<()>>,
     open: bool,
     opened_at: Option<Instant>,
+    scroll: gpui::ScrollHandle,
+    last_active: Option<usize>,
+    need_reveal: bool,
 }
 
 impl DockState {
@@ -253,17 +267,25 @@ impl RenderOnce for TabDock {
             collapse: None,
             open: initially,
             opened_at: None,
+            scroll: gpui::ScrollHandle::new(),
+            last_active: self.active,
+            need_reveal: false,
         });
         let open = {
             let s = state.read(cx);
             s.hovered || s.holding || self.locked || self.held_open
         };
-        let opened_at = state.update(cx, |s, _| {
+        let (opened_at, scroll_handle, need_reveal) = state.update(cx, |s, _| {
             if open && !s.open {
                 s.opened_at = Some(crate::anim::now());
+                s.need_reveal = true;
+            }
+            if s.last_active != self.active {
+                s.last_active = self.active;
+                s.need_reveal = true;
             }
             s.open = open;
-            s.opened_at
+            (s.opened_at, s.scroll.clone(), s.need_reveal)
         });
         let hover = state.clone();
         let root = div()
@@ -286,8 +308,11 @@ impl RenderOnce for TabDock {
             ));
         }
         let n = self.tabs.len();
+        let active_idx = self.active;
         let pills: Vec<Pill> = self.tabs.into_iter().map(|t| t.pill).collect();
         let holding = state.clone();
+        let reveal_state = state.clone();
+        let reveal_scroll = scroll_handle.clone();
         let mut group =
             PillGroup::new(child_id(&self.id, "pills"), pills, self.active.unwrap_or(n))
                 .grown_since(opened_at)
@@ -305,6 +330,42 @@ impl RenderOnce for TabDock {
                         cx.notify();
                     })
                 });
+        if need_reveal && let Some(active) = active_idx {
+            group = group.map_pill(move |i, _, el| {
+                if i != active {
+                    return el;
+                }
+                let st = reveal_state.clone();
+                let sc = reveal_scroll.clone();
+                el.child(
+                    gpui::canvas(
+                        move |bounds, _, cx| {
+                            let view = sc.bounds();
+                            if view.size.width > px(0.0) {
+                                let off = sc.offset();
+                                let mut next_x = f32::from(off.x);
+                                let left_diff = f32::from(bounds.left() - view.left());
+                                let right_diff = f32::from(bounds.right() - view.right());
+                                if left_diff < 0.0 {
+                                    next_x -= left_diff - 8.0;
+                                } else if right_diff > 0.0 {
+                                    next_x -= right_diff + 8.0;
+                                }
+                                let min_x = -f32::from(sc.max_offset().x).max(0.0);
+                                let clamped = next_x.clamp(min_x, 0.0);
+                                if (clamped - f32::from(off.x)).abs() > 0.5 {
+                                    sc.set_offset(gpui::point(px(clamped), off.y));
+                                }
+                                st.update(cx, |s, _| s.need_reveal = false);
+                            }
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                )
+            });
+        }
         if let Some(f) = self.on_change {
             group = group.on_change(move |i, w, cx| f(i, w, cx));
         }
@@ -315,6 +376,7 @@ impl RenderOnce for TabDock {
             .child(
                 div()
                     .id(child_id(&self.id, "scroll"))
+                    .track_scroll(&scroll_handle)
                     .flex()
                     .flex_row()
                     .items_center()
@@ -374,12 +436,35 @@ fn marks_row(
             let focused = is_active && j == tab.focused;
             let loading = tab.pill.loading && j == tab.focused;
             let mid = child_id(&child_id(id, "mark"), format!("{key}-{j}"));
-            let mark = KindMark::new(mid.clone(), m.kind)
-                .hollow(m.hollow)
-                .scale(if focused { ACTIVE_SCALE } else { 1.0 });
-            let mark = match m.color {
-                Some(c) => mark.color(c),
-                None => mark,
+            let scale = if focused { ACTIVE_SCALE } else { 1.0 };
+            let mark = match m.icon {
+                Some(icon) => div()
+                    .id(mid.clone())
+                    .debug_selector({
+                        let key = key.clone();
+                        move || format!("dock-icon-{key}")
+                    })
+                    .size(px(sand::MARK_SLOT * scale))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(sand::icon(
+                        icon,
+                        sand::MARK_SLOT * scale,
+                        theme.palette.ink(2).solid(),
+                    ))
+                    .into_any_element(),
+                None => {
+                    let mark = KindMark::new(mid.clone(), m.kind)
+                        .hollow(m.hollow)
+                        .scale(scale);
+                    match m.color {
+                        Some(c) => mark.color(c),
+                        None => mark,
+                    }
+                    .into_any_element()
+                }
             };
             let ring = loading.then(|| {
                 let ring = glass::use_state(
@@ -402,7 +487,7 @@ fn marks_row(
                     .size(px(LOADING_RING))
                     .child(glass::layer(
                         ring,
-                        Spec::new(tone, LOADING_RING / 2.0),
+                        Spec::new(tone, LOADING_RING / 2.0).ground(glass::Ground::Uneven),
                         theme,
                     ))
             });
@@ -445,6 +530,16 @@ mod tests {
         );
         assert_eq!(split.marks.len(), 2);
         assert_eq!(split.focused, 1);
+    }
+
+    #[test]
+    fn a_mark_can_be_a_brush_icon_in_its_kinds_place() {
+        let plain = DockMark::new(sand::Kind::Element, None);
+        assert!(plain.icon.is_none());
+        let stitched = plain.icon(sand::Icon::Stitched);
+        assert!(matches!(stitched.icon, Some(sand::Icon::Stitched)));
+        // Its kind still says where the dock groups it.
+        assert_eq!(kind_family(stitched.kind), kind_family(sand::Kind::Element));
     }
 
     #[test]

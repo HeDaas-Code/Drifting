@@ -3,12 +3,14 @@
 //!
 //! This crate lives in `Layer::Services` and does not depend on GPUI.
 
+pub mod diagnostics;
 pub mod engine;
 pub mod fake_server;
 pub mod health;
 pub mod protocol;
 pub mod runtime;
 
+pub use diagnostics::diagnostics_snapshot;
 pub use engine::{
     AfterRemoteImportHook, AfterRemotePurgeHook, BeforeRemotePurgeHook, SYNC_STATE_SCOPE,
     SyncCycleReport, SyncEngine,
@@ -75,6 +77,33 @@ mod tests {
     fn read_loro_text(lib: &Library, doc_id: &str) -> String {
         let doc = lib.load_copy(doc_id).expect("load copy");
         doc.get_text("body").to_string()
+    }
+
+    #[test]
+    fn an_account_feed_is_empty_until_anything_is_recorded_and_errors_are_never_empty() {
+        let token = "tok-feed-empty";
+        let server = FakeSyncServer::start(token);
+        let client = SyncHttpClient::new(server.base_url()).expect("client");
+        assert!(client.feed_is_empty(token).expect("asked"));
+        assert!(
+            client
+                .feed_is_empty("tok-someone-else")
+                .unwrap_err()
+                .is_unauthorized()
+        );
+        server.set_offline(true);
+        assert!(client.feed_is_empty(token).unwrap_err().is_offline());
+        server.set_offline(false);
+        server.set_forced_status_error(Some(503));
+        assert!(client.feed_is_empty(token).is_err());
+        server.set_forced_status_error(None);
+
+        let dir = TempDir::new().expect("dir");
+        let lib = Library::open(dir.path(), test_opts()).expect("open");
+        write_loro_text(&lib, "book:b1", "book", Some("b1"), "one");
+        let mut engine = SyncEngine::new(server.base_url(), &lib).expect("engine");
+        engine.sync_once(&lib, token).expect("upload");
+        assert!(!client.feed_is_empty(token).expect("asked"));
     }
 
     #[test]

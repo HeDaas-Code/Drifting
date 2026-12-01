@@ -177,6 +177,27 @@ pub fn is_book(ws: &Workspace, book: &str) -> Result<bool> {
         .map_err(invalid)
 }
 
+fn is_entry_discarded(
+    entry: &ModelEntry,
+    templates: &BTreeMap<EntryTemplateId, EntryTemplate>,
+) -> bool {
+    let Some(tpl) = entry.effective_template(templates) else {
+        return false;
+    };
+    for m in &tpl.modules {
+        if m.kind == ModuleKind::Fields
+            && let Some(status_field) = m.config.status_field.as_deref()
+            && let Some(FieldValue::Text(status)) = entry
+                .fields
+                .get(&m.id)
+                .and_then(|vals| vals.get(status_field))
+        {
+            return status == "discarded";
+        }
+    }
+    false
+}
+
 pub fn outline(ws: &Workspace, book: &str) -> Result<Outline> {
     let id = BookId::parse(book).map_err(invalid)?;
     ws.library()
@@ -200,7 +221,7 @@ pub fn outline(ws: &Workspace, book: &str) -> Result<Outline> {
             let entries: Vec<Entry> = structure
                 .book_sequence()
                 .into_iter()
-                .filter(|e| !e.prose.is_empty())
+                .filter(|e| !e.prose.is_empty() && !is_entry_discarded(e.entry, templates))
                 .map(|e| Entry {
                     id: e.entry.id.to_string(),
                     title: e.entry.title.clone(),
@@ -570,7 +591,12 @@ fn collect_entry_all_content(
                     }
                 }
                 // `Children` and `Members` are structural UI views storing no data on the entry.
-                ModuleKind::Children | ModuleKind::Members | ModuleKind::Other(_) => {}
+                // A custom module is not exported in the first phase
+                // (`custom-modules.md` §16 item 2).
+                ModuleKind::Children
+                | ModuleKind::Members
+                | ModuleKind::Custom
+                | ModuleKind::Other(_) => {}
             }
         }
     } else {
@@ -692,12 +718,18 @@ fn resolve_asset_block(
             let cover = match cached {
                 Some(found) => found,
                 None => {
-                    let loaded = lib
-                        .asset(asset_id.as_str(), Variant::Source)
-                        .ok()
-                        .flatten()
-                        .filter(|rec| rec.book_id == book_key)
-                        .and_then(|rec| crate::cover::inline_image_from_path(&rec.path).ok());
+                    // The source, else its display copy: a HEIC, HEIF or
+                    // AVIF source is decoded only by the system, and the
+                    // material library keeps a JPEG display copy of it
+                    // (dr-view-material's `import`).
+                    let inline = |variant: Variant| {
+                        lib.asset(asset_id.as_str(), variant)
+                            .ok()
+                            .flatten()
+                            .filter(|rec| rec.book_id == book_key)
+                            .and_then(|rec| crate::cover::inline_image_from_path(&rec.path).ok())
+                    };
+                    let loaded = inline(Variant::Source).or_else(|| inline(Variant::Display));
                     if let Ok(mut guard) = image_cache.lock() {
                         guard.insert(asset_id.clone(), loaded.clone());
                     }
@@ -788,10 +820,11 @@ pub fn read_manuscript(
                     if !has_book {
                         return Err(ExportError::NoChapters);
                     }
+                    let templates = structure.templates_map();
                     let seq: Vec<SectionPlan> = structure
                         .book_sequence()
                         .into_iter()
-                        .filter(|e| !e.prose.is_empty())
+                        .filter(|e| !e.prose.is_empty() && !is_entry_discarded(e.entry, templates))
                         .map(|e| SectionPlan {
                             title: entry_display_title(&e.entry.title, &labels_for_doc),
                             depth: None,

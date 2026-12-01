@@ -15,7 +15,10 @@
 //!   Panel lie on it as bare glass.
 //! - **First run**: the first time the app opens on this device (device
 //!   value `first_run.done`), the first run lies over the bookshelf, which
-//!   is drawn under it once it says so.
+//!   is drawn under it once it says so. What waits for the bookshelf
+//!   without a first run over it ([`crate::pages::after_first_run`]: the
+//!   0.1 import offering itself, M10) runs when the first run ends, or as
+//!   the window opens on a device that saw it.
 //! - **Tour**: started when a book's workspace first shows; its layer is
 //!   the root's last child, covered by a panel fill or the wait.
 
@@ -157,34 +160,52 @@ impl Workspace {
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
         if seen {
+            Self::first_run_is_over(window, cx);
             return;
         }
         let this = cx.weak_entity();
-        let done: pages::FirstRunDone = std::rc::Rc::new(move |_, cx| {
+        let done: pages::FirstRunDone = std::rc::Rc::new(move |window, cx| {
             Settings::set_device_memory(cx, FIRST_RUN_DONE, Some(true.into()));
             this.update(cx, |ws, cx| {
                 ws.sea.first_run = None;
                 cx.notify();
             })
             .ok();
+            pages::first_run_over(window, cx);
         });
         self.sea.first_run = pages::make_first_run(done, window, cx);
+        if self.sea.first_run.is_none() {
+            Self::first_run_is_over(window, cx);
+        }
+    }
+
+    /// No first run lies over this window's bookshelf: what waits for that
+    /// ([`pages::after_first_run`]) runs once the window is built.
+    fn first_run_is_over(window: &mut Window, cx: &mut Context<Self>) {
+        cx.defer_in(window, |_, window, cx| pages::first_run_over(window, cx));
     }
 
     /// A book's workspace shows: the tour, once per book opened (the tour
-    /// itself knows whether this device saw it).
+    /// itself knows whether this device saw it: once on a device, UP,
+    /// kernel-v5 §15 item 50).
     pub(super) fn sea_guide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(guide) = pages::guide(cx) else {
             return;
         };
-        if self.book.is_empty()
-            || self.book.v3().is_some()
-            || self.sea.guided.as_deref() == Some(self.book_id.as_str())
-        {
+        if self.book.is_empty() || self.sea.guided.as_deref() == Some(self.book_id.as_str()) {
             return;
         }
         self.sea.guided = Some(self.book_id.clone());
         cx.defer_in(window, move |_, window, cx| (guide.start)(window, cx));
+    }
+
+    /// A real open, including reopening the same book after Settings reset:
+    /// offer the guide once again and put an unfinished old step away until
+    /// this book's workspace is ready. The device store still decides whether
+    /// the guide has already been seen.
+    pub(super) fn sea_guide_opening(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sea.guided = None;
+        self.guide_layer(true, window, cx);
     }
 
     /// The tour's layer, the root's last child.
@@ -194,9 +215,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.book.v3().is_some() {
-            return None;
-        }
         let guide = pages::guide(cx)?;
         (guide.layer)(covered, window, cx)
     }

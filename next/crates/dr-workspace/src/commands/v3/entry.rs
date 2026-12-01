@@ -10,7 +10,9 @@ pub(crate) fn register(r: &mut Registry) {
         .add::<EntryMove>()
         .add::<EntryTrash>()
         .add::<EntryRestore>()
-        .add::<EntrySetLevel>();
+        .add::<EntrySetLevel>()
+        .add::<EntrySetAutoLink>()
+        .add::<EntrySetBelowAutoLink>();
 }
 
 /// A new, empty entry: no fields or rows yet.
@@ -29,6 +31,7 @@ pub(super) fn new_entry(
         mark: None,
         template,
         level,
+        auto_link: false,
         overrides: None,
         fields: BTreeMap::new(),
         kv: BTreeMap::new(),
@@ -230,6 +233,11 @@ pub struct CreateIn {
     /// The new entry's switch; the template's default when omitted.
     #[serde(default)]
     pub level: Option<bool>,
+    /// The new entry's own 「自动链接」; when omitted, on only if its template
+    /// is linkable and the level it comes to live in has new entries start
+    /// linked (`kernel-v5.md` §16).
+    #[serde(default)]
+    pub auto_link: Option<bool>,
     /// Optional explicit initial text by prose module ID; omitted modules copy template prose.
     #[serde(default)]
     pub bodies: BTreeMap<String, String>,
@@ -298,6 +306,14 @@ op! {
             template.clone(),
             level,
         );
+        e.auto_link = input.auto_link.unwrap_or_else(|| {
+            m::new_entry_auto_link(
+                parent.as_ref(),
+                template.as_ref(),
+                &before.entries,
+                &before.templates,
+            )
+        });
         e.mark = input.mark;
         if let Some(t) = e.effective_template(&before.templates) {
             for module in &t.modules {
@@ -365,6 +381,7 @@ op! {
             )?;
             w.created_at(saved.created_at)?
                 .mark(saved.mark.as_deref())?
+                .auto_link(saved.auto_link)?
                 .primary(h.as_ref())?;
             for (module, fields) in &saved.fields {
                 for (field_id, value) in fields {
@@ -599,18 +616,9 @@ fn trash(cx: &Cx<'_>, input: EntityIn, trashed: bool) -> Result<Done> {
         return Ok(Done { id: input.id });
     }
     let stamp = trashed.then(now);
-    let mut ids = BTreeSet::from([id]);
-    loop {
-        let n = ids.len();
-        for e in entries.values() {
-            if e.deleted_at == previous && e.parent.as_ref().is_some_and(|p| ids.contains(p)) {
-                ids.insert(e.id.clone());
-            }
-        }
-        if n == ids.len() {
-            break;
-        }
-    }
+    // What goes in with it (its live subtree), or what comes back with it
+    // (what went in with it, `ENTRY-TRASH-TOGETHER`).
+    let ids = m::trashed_with(&entries, &id);
     for id in &ids {
         entries.get_mut(id).unwrap().deleted_at = stamp;
     }
@@ -620,32 +628,12 @@ fn trash(cx: &Cx<'_>, input: EntityIn, trashed: bool) -> Result<Done> {
         // If a restored entry's stored parent can no longer hold entries
         // (missing, trashed, or `level == false`), relocate it to the nearest
         // live ancestor with `level == true`, or the root (`kernel-v5.md` §16).
+        // What came back with it counts as live by now.
         for rid in &ids {
-            let needs_relocate = match entries[rid].parent.as_ref() {
-                None => false,
-                Some(p) => !entries
-                    .get(p)
-                    .is_some_and(|pe| !pe.is_trashed() && pe.is_level()),
-            };
-            if needs_relocate {
-                let mut cur = entries[rid].parent.clone();
-                let mut seen = BTreeSet::new();
-                let mut new_parent = None;
-                while let Some(anc) = cur {
-                    if !seen.insert(anc.clone()) {
-                        break;
-                    }
-                    let Some(ae) = entries.get(&anc) else {
-                        break;
-                    };
-                    if !ae.is_trashed() && ae.is_level() {
-                        new_parent = Some(anc);
-                        break;
-                    }
-                    cur = ae.parent.clone();
-                }
-                entries.get_mut(rid).unwrap().parent = new_parent.clone();
-                relocated.push((rid.clone(), new_parent));
+            let lands = m::restored_residence(&entries, rid);
+            if lands != entries[rid].parent {
+                entries.get_mut(rid).unwrap().parent = lands.clone();
+                relocated.push((rid.clone(), lands));
             }
         }
         let after = BookGraphV3 {
@@ -690,7 +678,7 @@ fn trash(cx: &Cx<'_>, input: EntityIn, trashed: bool) -> Result<Done> {
                         ))
                     });
                     auto_placements.push((tv.id.clone(), rid.clone(), *at));
-                    *at += 1.0;
+                    *at += m::PLACEMENT_STEP;
                 }
             }
         }
@@ -832,6 +820,135 @@ op! {
             id: input.id,
             level: input.level,
             trashed: trashed.iter().map(ToString::to_string).collect(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SetAutoLinkIn {
+    pub book: String,
+    pub id: String,
+    /// The entry's own 「自动链接」.
+    pub auto_link: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SetAutoLinkOut {
+    pub id: String,
+    pub auto_link: bool,
+}
+op! {
+    EntrySetAutoLink = "entry.set_auto_link", Write, Book, "Turn an entry's own automatic linking (「自动链接」) on or off: whether its title and aliases link by themselves in the book's text, and whether the automatic links already pointing at it show as links. Turned off, those links read as plain text and their data stays; turned on, they show again and its names already written get linked in the background. Links picked with @ show either way. Refused when, turned on, one of its names is already another linked entry's.",
+    fn(cx, input: SetAutoLinkIn) -> SetAutoLinkOut {
+        let slot = cx.book_v3(&input.book)?;
+        let v = slot.reader_v3.view();
+        let e = live(&v, &input.id)?;
+        if e.auto_link == input.auto_link {
+            cx.undo_nothing();
+            return Ok(SetAutoLinkOut {
+                id: input.id,
+                auto_link: input.auto_link,
+            });
+        }
+        let before = v.graph();
+        let mut after = before.clone();
+        if let Some(h) = after.entries.get_mut(&e.id) {
+            h.auto_link = input.auto_link;
+        }
+        changes_ok(&before, &after)?;
+        let id = e.id.clone();
+        let on = input.auto_link;
+        let replaced = rec(CollectionV3::Entries, &e.id).at(["auto_link"]);
+        let (_, at) = cx.write_book_v3(&slot, Replaces::records([replaced]), move |t| {
+            t.entries().entry(&id)?.auto_link(on)?;
+            Ok(())
+        })?;
+        undo(cx, &slot, &at, vec![key("entries", &e.id)]);
+        cx.effect(EffectAction::Updated, "entry", e.id.as_str(), Some(&e.title));
+        Ok(SetAutoLinkOut {
+            id: input.id,
+            auto_link: input.auto_link,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SetBelowAutoLinkIn {
+    pub book: String,
+    /// A live entry whose level switch is on.
+    pub id: String,
+    /// The level's 「自动链接」.
+    pub auto_link: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct SetBelowAutoLinkOut {
+    pub id: String,
+    pub auto_link: bool,
+    /// The entries living below whose own switch this changed.
+    pub changed: Vec<String>,
+}
+op! {
+    EntrySetBelowAutoLink = "entry.set_below_auto_link", Write, Book, "Turn a level's automatic linking (「自动链接」) on or off: entries made to live in it from now on start with their own switch that way, and every entry living below it now (however deep, not those in Recently Deleted, not containers whose template does not follow its level) gets its own switch set the same, in one step one undo takes back; turned on, their names already written get linked in the background. Each entry can be changed on its own afterwards. Refused when a name would then belong to two linked entries.",
+    fn(cx, input: SetBelowAutoLinkIn) -> SetBelowAutoLinkOut {
+        let slot = cx.book_v3(&input.book)?;
+        let v = slot.reader_v3.view();
+        let e = live(&v, &input.id)?;
+        if !e.is_level() {
+            return Err(WsError::invalid(
+                "only an entry whose level switch is on has entries living below it; turn it on first",
+            ));
+        }
+        let before = v.graph();
+        let on = input.auto_link;
+        let changed: Vec<EntryId> =
+            m::below_auto_link_entries(&e.id, &before.entries, &before.templates)
+                .into_iter()
+                .filter(|c| before.entries.get(c).is_some_and(|x| x.auto_link != on))
+                .collect();
+        let default_set = e.overrides.as_ref().and_then(|o| o.auto_link) == Some(on);
+        if default_set && changed.is_empty() {
+            cx.undo_nothing();
+            return Ok(SetBelowAutoLinkOut {
+                id: input.id,
+                auto_link: on,
+                changed: Vec::new(),
+            });
+        }
+        let mut after = before.clone();
+        if let Some(h) = after.entries.get_mut(&e.id) {
+            h.overrides.get_or_insert_with(Default::default).auto_link = Some(on);
+        }
+        for c in &changed {
+            if let Some(x) = after.entries.get_mut(c) {
+                x.auto_link = on;
+            }
+        }
+        changes_ok(&before, &after)?;
+        let mut replaced = vec![rec(CollectionV3::Entries, &e.id).at(["overrides", "auto_link"])];
+        replaced.extend(
+            changed
+                .iter()
+                .map(|c| rec(CollectionV3::Entries, c).at(["auto_link"])),
+        );
+        let id = e.id.clone();
+        let writes = changed.clone();
+        let (_, at) = cx.write_book_v3(&slot, Replaces::records(replaced), move |t| {
+            t.entries().entry(&id)?.below_auto_link(Some(on))?;
+            for c in &writes {
+                t.entries().entry(c)?.auto_link(on)?;
+            }
+            Ok(())
+        })?;
+        let mut keys = vec![key("entries", &e.id)];
+        keys.extend(changed.iter().map(|c| key("entries", c)));
+        undo(cx, &slot, &at, keys);
+        cx.effect(EffectAction::Updated, "entry", e.id.as_str(), Some(&e.title));
+        for c in &changed {
+            cx.effect(EffectAction::Updated, "entry", c.as_str(), None);
+        }
+        Ok(SetBelowAutoLinkOut {
+            id: input.id,
+            auto_link: on,
+            changed: changed.iter().map(ToString::to_string).collect(),
         })
     }
 }

@@ -26,8 +26,8 @@ use dr_ui::{
 use gpui::{
     AnyElement, App, Bounds, Div, Global, ImageSource, InteractiveElement, IntoElement, ObjectFit,
     ParentElement, Pixels, RenderImage, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder as _,
-    px,
+    StyledImage, TextRun, Window, div, img, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::actions::OpenSettings;
@@ -107,6 +107,18 @@ pub fn display_name(cx: &App) -> SharedString {
         .unwrap_or_else(|| t(cx, keys::common::LOCAL))
 }
 
+/// Whether the user is currently signed into a Hosted account.
+pub fn is_signed_in(cx: &App) -> bool {
+    current_info(cx).signed_in
+}
+
+/// Optional live status line contributed by `dr-view-account` (e.g. cloud sync state).
+pub fn status_line(cx: &App) -> Option<SharedString> {
+    current_info(cx)
+        .status_line
+        .filter(|s| !s.trim().is_empty())
+}
+
 /// Explicit profile name of the signed-in account (`None` when signed out or
 /// when the account has no profile name set and [`display_name`] falls back to
 /// the email `@` prefix).
@@ -173,7 +185,7 @@ pub fn avatar(size: f32, window: &Window, cx: &App) -> Div {
         .font_role(Role::Ui)
         .type_px(size * 0.47, size * 0.47)
         .weight(weight::MEDIUM)
-        .italic()
+        .italic_face()
         .text_color(p.paper.solid())
         .child(initial)
 }
@@ -192,12 +204,13 @@ pub fn menu(
     let s = theme.scale;
     let info = current_info(cx);
     let file = Settings::read(cx);
-    let modes = ["light", "dark", "system"];
+    // The settings panel's three words, in its order (UP, kernel-v5 §15 50).
+    let modes = ["system", "light", "dark"];
     let mode = file.str(registry::THEME).unwrap_or_else(|| "system".into());
-    let mode_index = modes.iter().position(|m| *m == mode).unwrap_or(2);
+    let mode_index = modes.iter().position(|m| *m == mode).unwrap_or(0);
     let theme_icon = match mode_index {
-        0 => Icon::Enso,
-        1 => Icon::InkDisc,
+        1 => Icon::Enso,
+        2 => Icon::InkDisc,
         _ => Icon::Taiji,
     };
     let locale = Settings::locale(cx);
@@ -269,30 +282,62 @@ pub fn menu(
                         .child(header_status),
                 ),
         );
-    let themes = Segmented::new(
-        child("theme"),
-        [
-            t(cx, keys::user_menu::THEME_LIGHT_SHORT),
-            t(cx, keys::user_menu::THEME_DARK_SHORT),
-            t(cx, keys::user_menu::THEME_SYSTEM_SHORT),
-        ],
-        mode_index,
-    )
-    .on_change(move |i, _, cx| {
-        let value = modes[i.min(2)];
-        Settings::update(cx, |f| f.set(registry::THEME, value.into(), None).ok());
-    });
-    let languages = Select::new(
-        child("language"),
-        Locale::ALL
+    let theme_label = t(cx, keys::user_menu::THEME);
+    let theme_choices = [
+        t(cx, keys::user_menu::THEME_SYSTEM),
+        t(cx, keys::user_menu::THEME_LIGHT),
+        t(cx, keys::user_menu::THEME_DARK),
+    ];
+    let theme_pad_x = 10.0;
+    // Keep the complete localized choices and the row's existing padding.
+    // A fixed 320px menu let the English last word paint outside its edge.
+    let text_width = |text: &SharedString, size| {
+        f32::from(
+            window
+                .text_system()
+                .shape_line(
+                    text.clone(),
+                    px(size),
+                    &[TextRun {
+                        len: text.len(),
+                        font: Role::Ui.font(weight::REGULAR),
+                        color: p.ink(1).solid(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                )
+                .width,
+        )
+    };
+    let theme_width = 2.0 * (m::ROW_INSET + m::ROW_PAD_X + m::ICON_GAP)
+        + m::ICON
+        + text_width(&theme_label, s.menu_text)
+        + theme_choices
             .iter()
-            .map(|l| Choice::new(Icon::Wen, l.native_name()))
-            .collect(),
-        locale_index,
-    )
-    .on_change(|i, _, cx| {
-        let code = Locale::ALL[i.min(Locale::ALL.len() - 1)].code();
-        Settings::update(cx, |f| f.set(registry::UI_LOCALE, code.into(), None).ok());
+            .map(|label| text_width(label, s.secondary) + 2.0 * theme_pad_x)
+            .sum::<f32>();
+    let themes = Segmented::new(child("theme"), theme_choices, mode_index)
+        .pad_x(theme_pad_x)
+        .on_change(move |i, _, cx| {
+            let value = modes[i.min(2)];
+            Settings::update(cx, |f| f.set(registry::THEME, value.into(), None).ok());
+        });
+    let show_language = id != "shelf-account";
+    let languages = show_language.then(|| {
+        Select::new(
+            child("language"),
+            Locale::ALL
+                .iter()
+                .map(|l| Choice::plain(l.native_name()))
+                .collect(),
+            locale_index,
+        )
+        .on_change(|i, _, cx| {
+            let code = Locale::ALL[i.min(Locale::ALL.len() - 1)].code();
+            Settings::update(cx, |f| f.set(registry::UI_LOCALE, code.into(), None).ok());
+        })
     });
     let to_feedback = close.clone();
     let feedback = glass::glass_box(
@@ -369,7 +414,28 @@ pub fn menu(
         })
         .child(row(Icon::ArrowOut, label, None))
     });
+    let to_keys = close.clone();
+    let shortcuts = glass::glass_box(
+        child("shortcuts"),
+        GlassKind::Hidden,
+        Mode::default(),
+        false,
+        Spec::new(Tone::Clear, radius::MENU_ROW),
+        window,
+        cx,
+    )
+    .cursor_pointer()
+    .on_click(move |_, window, cx| {
+        to_keys(window, cx);
+        crate::settings::open_section(registry::Section::Keys, window, cx);
+    })
+    .child(row(Icon::Zi, t(cx, keys::settings::rail::KEYS), None));
     let to_settings = close.clone();
+    let settings_hint = if cfg!(target_os = "macos") {
+        "⌘,"
+    } else {
+        "Ctrl+,"
+    };
     let settings = glass::glass_box(
         child("settings"),
         GlassKind::Hidden,
@@ -386,8 +452,16 @@ pub fn menu(
     })
     .child(row(
         Icon::DharmaWheel,
-        t(cx, keys::user_menu::SETTINGS),
-        None,
+        t(cx, keys::v3_shell::SETTINGS),
+        Some(
+            div()
+                .flex_none()
+                .font_role(Role::Index)
+                .type_px(s.caption, s.line_caption)
+                .text_color(p.muted().solid())
+                .child(settings_hint)
+                .into_any_element(),
+        ),
     ));
     let account_action = info.action.map(|act| {
         let to_act = close.clone();
@@ -410,15 +484,8 @@ pub fn menu(
         })
         .child(row(Icon::Torii, act.label, None))
     });
-    let menu = Menu::new(child("menu"))
-        .width(MenuWidth::Wide)
-        .child(header)
-        .child(row(
-            theme_icon,
-            t(cx, keys::user_menu::THEME),
-            Some(themes.into_any_element()),
-        ))
-        .child(row(
+    let language_row = languages.map(|languages| {
+        row(
             Icon::Wen,
             t(cx, keys::user_menu::LANGUAGE),
             Some(
@@ -428,10 +495,21 @@ pub fn menu(
                     .child(languages)
                     .into_any_element(),
             ),
+        )
+    });
+    let menu = Menu::new(child("menu"))
+        .exactly(theme_width.ceil().max(MenuWidth::Wide.px()))
+        .child(header)
+        .child(row(
+            theme_icon,
+            theme_label,
+            Some(themes.into_any_element()),
         ))
+        .children(language_row)
         .children(import)
         .children(export)
         .child(feedback)
+        .child(shortcuts)
         .child(settings)
         .children(account_action);
     let place = match anchor {
@@ -443,11 +521,13 @@ pub fn menu(
         None => Place::Center,
     };
     let language_id = child("language");
+    let float_selector = child("float");
     overlay::float(
         place,
         Layer::Popover,
         div()
             .id(child("float"))
+            .debug_selector(move || float_selector.to_string())
             .occlude()
             .on_mouse_down_out(move |e, window, cx| {
                 // The cell that owns the menu toggles it itself; an open

@@ -174,6 +174,7 @@ impl Entries<'_, '_> {
             w.title(title)?
                 .template(Some(template))?
                 .level(level)?
+                .auto_link(false)?
                 .overrides(None)?
                 .primary(None)?
                 .mark(None)?
@@ -592,6 +593,18 @@ pub fn sync_catalog(
     choices: &MappingChoices,
     lines: &ProjectedLines,
 ) -> Result<()> {
+    sync_catalog_with_relation_times(txn, source, choices, lines, &BTreeMap::new())
+}
+
+/// Import replay can supply the source's millisecond timestamps so pairs
+/// created in the same second still reach the row planner in source order.
+pub fn sync_catalog_with_relation_times(
+    txn: &mut BookTxnV3<'_>,
+    source: &BookView<'_>,
+    choices: &MappingChoices,
+    lines: &ProjectedLines,
+    relation_times: &BTreeMap<&str, i64>,
+) -> Result<()> {
     let pending = choices.pending(source);
     if !pending.is_empty() {
         return Err(invalid(format!("unresolved mapping: {pending:?}")));
@@ -837,6 +850,7 @@ pub fn sync_catalog(
         let w = entries.put(&eid(n.id.as_str()), Some(&parent), &n.title, &tid(TPL_IDEA))?;
         node_fields(&w, n)?;
     }
+    let all_elements = source.elements();
     for category in &categories {
         let id = eid(category.id.as_str());
         let template = category_template(category.id.as_str());
@@ -849,61 +863,64 @@ pub fn sync_catalog(
         text(&w, "color", &category.color)?;
         w.deleted_at(category.deleted_at)?
             .overrides(Some(&LevelSettingsOverride {
-                default_template: Some(Some(template)),
+                default_template: Some(Some(template.clone())),
                 ..Default::default()
             }))?;
-        let members: Vec<_> = source
-            .elements()
-            .into_iter()
+        let members: Vec<_> = all_elements
+            .iter()
             .filter(|e| e.category.as_ref() == Some(&category.id))
             .collect();
-        let groups: BTreeSet<_> = members
-            .iter()
-            .filter_map(|e| e.group_name.clone())
-            .collect();
-        let mut group_ids = BTreeMap::new();
-        for name in groups {
-            let group = existing
-                .iter()
-                .find(|e| {
-                    e.parent.as_ref() == Some(&id)
-                        && e.template.as_ref() == Some(&tid(TPL_GROUP))
-                        && e.title == name
-                })
-                .map_or_else(EntryId::new_v7, |e| e.id.clone());
-            entries.put(&group, Some(&id), &name, &tid(TPL_GROUP))?;
-            group_ids.insert(name, group);
-        }
+        let group_ids = element_groups(&mut entries, &existing, &id, &members)?;
         for element in members {
             let parent = element
                 .group_name
                 .as_ref()
                 .map(|g| group_ids[g].clone())
                 .unwrap_or_else(|| id.clone());
-            let w = entries.put(
-                &eid(element.id.as_str()),
-                Some(&parent),
-                &element.name,
-                &category_template(category.id.as_str()),
+            put_element(
+                &mut entries,
+                element,
+                &parent,
+                &template,
+                &category.template_fields,
             )?;
-            w.created_at(element.created_at)?
-                .deleted_at(element.deleted_at)?;
-            text(&w, "summary", &element.summary)?;
-            w.set_field(
-                &mid(MOD_FIELDS),
-                "aliases",
-                Some(&FieldValue::List(element.aliases.iter().cloned().collect())),
-            )?;
-            if let Some(portrait) = &element.portrait {
-                text(&w, "portrait", portrait.as_str())?;
-            }
-            for kv in &element.facts {
-                if let Some(field) = category.template_fields.iter().find(|f| f.key == kv.key) {
-                    text(&w, field.id.as_str(), &kv.value)?;
-                } else {
-                    w.put_kv(&mid(MOD_KV), kv)?;
-                }
-            }
+        }
+    }
+    // Elements without a live category (none, or one in Recently Deleted):
+    // 0.1 lists them under 「未分类」 (`leftSidebar.uncategorized`), after
+    // the categories; the import adjustment `element-missing-category`.
+    let uncategorized: Vec<_> = all_elements
+        .iter()
+        .filter(|e| e.category.is_none())
+        .collect();
+    if !uncategorized.is_empty() {
+        let id = existing
+            .iter()
+            .find(|e| {
+                e.parent.as_ref() == Some(&roots.elements)
+                    && e.template.as_ref() == Some(&tid(TPL_CATEGORY))
+                    && e.title == UNCATEGORIZED
+                    && !categories.iter().any(|c| c.id.as_str() == e.id.as_str())
+            })
+            .map_or_else(EntryId::new_v7, |e| e.id.clone());
+        let w = entries.put(
+            &id,
+            Some(&roots.elements),
+            UNCATEGORIZED,
+            &tid(TPL_CATEGORY),
+        )?;
+        w.overrides(Some(&LevelSettingsOverride {
+            default_template: Some(Some(tid(TPL_ELEMENT))),
+            ..Default::default()
+        }))?;
+        let group_ids = element_groups(&mut entries, &existing, &id, &uncategorized)?;
+        for element in uncategorized {
+            let parent = element
+                .group_name
+                .as_ref()
+                .map(|g| group_ids[g].clone())
+                .unwrap_or_else(|| id.clone());
+            put_element(&mut entries, element, &parent, &tid(TPL_ELEMENT), &[])?;
         }
     }
     for storyline in &storylines {
@@ -1006,6 +1023,7 @@ pub fn sync_catalog(
                 mount: TabMount::Entry {
                     entry: text_root.clone(),
                 },
+                gone_title: None,
             })?;
         }
     }
@@ -1048,14 +1066,28 @@ pub fn sync_catalog(
     }
     for n in &nodes {
         let id = eid(n.id.as_str());
+        // A chapter or idea in Recently Deleted keeps its storylines, as in
+        // 0.1 and as format 5's own trash keeps them: readers leave the
+        // membership out until the entry comes back (`V3-MEMBERSHIP-RULES`).
+        for host in &n.storylines {
+            txn.put_membership(&eid(host.as_str()), &id, None, None)?;
+        }
         if !n.is_trashed() {
-            for host in &n.storylines {
-                txn.put_membership(&eid(host.as_str()), &id, None, None)?;
-            }
             if n.storylines.is_empty() && n.narrative_order.is_some() {
                 txn.put_membership(unaffiliated.as_ref().unwrap(), &id, None, None)?;
             }
-            if let Some(at) = n.narrative_order {
+            // A position only on a live lane: a chapter whose storylines are
+            // all in Recently Deleted is on none (0.1 showed it under no
+            // storyline); it gets one when a storyline comes back.
+            let on_live_lane = n.storylines.is_empty()
+                || n.storylines.iter().any(|h| {
+                    storylines
+                        .iter()
+                        .any(|s| &s.id == h && s.deleted_at.is_none())
+                });
+            if let Some(at) = n.narrative_order
+                && on_live_lane
+            {
                 view.put_placement(&id, at, None)?;
             }
         }
@@ -1140,7 +1172,7 @@ pub fn sync_catalog(
             for act_entry in &resolved_act_entries {
                 if placed.insert(act_entry.entry_id.clone()) {
                     w.put_placement(&act_entry.entry_id, next_at, None)?;
-                    next_at += 1.0;
+                    next_at += dr_model::v3::PLACEMENT_STEP;
                 }
             }
         }
@@ -1156,11 +1188,87 @@ pub fn sync_catalog(
                 || (n.storylines.is_empty() && n.narrative_order.is_some() && needs_unaffiliated);
             if in_live_lane && placed.insert(id.clone()) {
                 w.put_placement(&id, next_at, None)?;
-                next_at += 1.0;
+                next_at += dr_model::v3::PLACEMENT_STEP;
             }
         }
     }
-    copy_rest(txn, source, choices, lines)?;
+    copy_rest(txn, source, choices, lines, relation_times)?;
+    Ok(())
+}
+
+/// The level 0.1 shows elements without a category under: its own wording
+/// (`leftSidebar.uncategorized`), as 「未归属」 and 「文本素材」 are.
+pub const UNCATEGORIZED: &str = "未分类";
+
+/// The element groups (0.1's `group_name`) under one category level.
+fn element_groups(
+    entries: &mut Entries<'_, '_>,
+    existing: &[dr_model::v3::Entry],
+    home: &EntryId,
+    members: &[&dr_model::import_v1::Element],
+) -> Result<BTreeMap<String, EntryId>> {
+    let groups: BTreeSet<_> = members
+        .iter()
+        .filter_map(|e| e.group_name.clone())
+        .collect();
+    let mut group_ids = BTreeMap::new();
+    for name in groups {
+        let group = existing
+            .iter()
+            .find(|e| {
+                e.parent.as_ref() == Some(home)
+                    && e.template.as_ref() == Some(&tid(TPL_GROUP))
+                    && e.title == name
+            })
+            .map_or_else(EntryId::new_v7, |e| e.id.clone());
+        entries.put(&group, Some(home), &name, &tid(TPL_GROUP))?;
+        group_ids.insert(name, group);
+    }
+    Ok(group_ids)
+}
+
+/// One element. A field takes one value: the first of the element's values
+/// under its name (in 0.1's order) fills it, any others stay the element's
+/// own key/value rows (the import adjustment
+/// `duplicate-value-for-template-field`).
+fn put_element(
+    entries: &mut Entries<'_, '_>,
+    element: &dr_model::import_v1::Element,
+    parent: &EntryId,
+    template: &EntryTemplateId,
+    fields: &[dr_model::import_v1::KvEntry],
+) -> Result<()> {
+    let w = entries.put(
+        &eid(element.id.as_str()),
+        Some(parent),
+        &element.name,
+        template,
+    )?;
+    // 0.1 linked every element's name and aliases by itself, so its entry
+    // keeps linking (`kernel-v5.md` §16 「从 0.1 导入」).
+    w.created_at(element.created_at)?
+        .deleted_at(element.deleted_at)?
+        .auto_link(true)?;
+    text(&w, "summary", &element.summary)?;
+    w.set_field(
+        &mid(MOD_FIELDS),
+        "aliases",
+        Some(&FieldValue::List(element.aliases.iter().cloned().collect())),
+    )?;
+    if let Some(portrait) = &element.portrait {
+        text(&w, "portrait", portrait.as_str())?;
+    }
+    let mut filled = BTreeSet::new();
+    for kv in &element.facts {
+        match fields.iter().find(|f| f.key == kv.key) {
+            Some(field) if filled.insert(field.id.clone()) => {
+                text(&w, field.id.as_str(), &kv.value)?;
+            }
+            _ => {
+                w.put_kv(&mid(MOD_KV), kv)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1170,7 +1278,12 @@ fn node_fields(
 ) -> Result<()> {
     text(w, "summary", &node.summary)?;
     text(w, "status", node.status.as_str())?;
-    w.created_at(node.created_at)?.deleted_at(node.deleted_at)?;
+    // 0.1 linked every chapter's and idea's title by itself (its book
+    // nodes, `entity-link-names.ts`), so the entry keeps linking
+    // (`kernel-v5.md` §16 「从 0.1 导入」).
+    w.created_at(node.created_at)?
+        .deleted_at(node.deleted_at)?
+        .auto_link(true)?;
     Ok(())
 }
 
@@ -1179,6 +1292,7 @@ fn copy_rest(
     source: &BookView<'_>,
     choices: &MappingChoices,
     lines: &ProjectedLines,
+    relation_times: &BTreeMap<&str, i64>,
 ) -> Result<()> {
     let folders = source.material_folders();
     let materials = source.materials();
@@ -1273,9 +1387,13 @@ fn copy_rest(
         }
         Some(new)
     };
+    const ASSOCIATION_NAME: &str = "关联";
     let mut directions = BTreeMap::new();
+    let mut built_in_types = BTreeSet::new();
+    let mut association_type = None;
     for rt in source.relation_types() {
         if rt.system_key == Some(SystemRelationKey::GenericAssociation) {
+            built_in_types.insert(rt.id);
             continue;
         }
         let direction = match rt.orientation {
@@ -1283,42 +1401,77 @@ fn copy_rest(
             _ => RelationDirection::Directed,
         };
         directions.insert(rt.id.clone(), direction);
+        if rt.normalized_name == ASSOCIATION_NAME {
+            association_type = Some(rt.id.clone());
+        }
         txn.relation_type(&rt.id)?
             .name(&rt.name)?
             .description(&LinkedText::plain(rt.description))?
             .direction(direction)?;
     }
     let entry_ids: BTreeSet<_> = txn.view().entries_raw().into_iter().map(|e| e.id).collect();
-    let entry_end = |r: &EntityRef| {
-        let target = map(r)?;
-        if target.kind != EntityKind::Entry {
-            return None;
-        }
+    let entry_end = |target: &EntityRef| {
         EntryId::parse(&target.id)
             .ok()
             .filter(|id| entry_ids.contains(id))
     };
     let mut wanted: BTreeMap<RelationTypeId, Vec<RelationRow>> = BTreeMap::new();
     let mut source_pairs = source.relations_raw();
-    source_pairs.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+    source_pairs.sort_by_cached_key(|pair| {
+        let ms = relation_times
+            .get(pair.id.as_str())
+            .copied()
+            .or_else(|| pair.created_at.map(|ts| ts.0.saturating_mul(1000)));
+        (ms, pair.id.clone())
+    });
     for pair in source_pairs {
-        let Some(&direction) = directions.get(&pair.relation_type) else {
-            continue;
-        };
-        // Sample recipes still use the isolated source catalog; file/comment
-        // endpoints in it have no row in the project.
-        if !matches!(map(&pair.from), Some(r) if r.kind == EntityKind::Entry)
-            || !matches!(map(&pair.to), Some(r) if r.kind == EntityKind::Entry)
-        {
+        let built_in = built_in_types.contains(&pair.relation_type);
+        if !built_in && !directions.contains_key(&pair.relation_type) {
             continue;
         }
-        let (Some(left), Some(right)) = (entry_end(&pair.from), entry_end(&pair.to)) else {
+        // Sample recipes still use the isolated source catalog; file/comment
+        // endpoints in it have no row in the project.
+        let (Some(from), Some(to)) = (map(&pair.from), map(&pair.to)) else {
+            continue;
+        };
+        if from.kind != EntityKind::Entry || to.kind != EntityKind::Entry {
+            continue;
+        }
+        let (Some(mut left), Some(mut right)) = (entry_end(&from), entry_end(&to)) else {
             return Err(invalid("source relation references a missing entry"));
         };
         if left == right {
             return Err(invalid("source relation references the same entry twice"));
         }
-        let rows = wanted.entry(pair.relation_type.clone()).or_default();
+        let relation_type = if built_in {
+            if pair.to.kind == EntityKind::Material && pair.from.kind != EntityKind::Material {
+                std::mem::swap(&mut left, &mut right);
+            }
+            if association_type.is_none() {
+                // Reuse the ordinary type already written by an earlier
+                // historical version of this catalog.
+                let id = txn
+                    .view()
+                    .relation_types_raw()
+                    .into_iter()
+                    .find(|t| t.normalized_name == ASSOCIATION_NAME)
+                    .map_or_else(RelationTypeId::new_v7, |t| t.id);
+                let direction = RelationDirection::Directed;
+                txn.relation_type(&id)?
+                    .name(ASSOCIATION_NAME)?
+                    .description(&LinkedText::default())?
+                    .direction(direction)?;
+                directions.insert(id.clone(), direction);
+                association_type = Some(id);
+            }
+            association_type.clone().expect("association type")
+        } else {
+            pair.relation_type
+        };
+        let Some(&direction) = directions.get(&relation_type) else {
+            continue;
+        };
+        let rows = wanted.entry(relation_type.clone()).or_default();
         match plan_relation_pair(rows, direction, &left, &right) {
             PairPlacement::Existing(_) => {}
             PairPlacement::Add(id, side, entry) => {
@@ -1333,7 +1486,7 @@ fn copy_rest(
             }
             PairPlacement::NewRow => rows.push(RelationRow {
                 id: pair.id,
-                relation_type: pair.relation_type,
+                relation_type,
                 left: BTreeSet::from([left]),
                 right: BTreeSet::from([right]),
                 created_at: pair.created_at,
@@ -1614,6 +1767,25 @@ fn target_module(target: &EntityRef) -> Option<ModuleId> {
 
 /// Validate raw writes, rather than relying on tolerant readers that could
 /// hide an invalid imported relationship or timeline position.
+/// No name belongs to two linked entries (`V3-AUTOLINK-NAME-UNIQUE`), the
+/// whole book against an empty one: what the sample books keep to.
+pub fn validate_names(view: &BookViewV3<'_>) -> std::result::Result<(), String> {
+    let entries = view.entries_map();
+    let templates = view.templates_map();
+    let none = BTreeMap::new();
+    check_new_violations(
+        BookGraph {
+            entries: &none,
+            templates: &templates,
+        },
+        BookGraph {
+            entries: &entries,
+            templates: &templates,
+        },
+    )
+    .map_err(|v| format!("{v:?}"))
+}
+
 pub fn validate(view: &BookViewV3<'_>) -> std::result::Result<(), String> {
     let entries = view.entries_map();
     let templates = view.templates_map();
@@ -1646,20 +1818,21 @@ pub fn validate(view: &BookViewV3<'_>) -> std::result::Result<(), String> {
             }
         }
     }
-    // The whole book against an empty one: no duplicate auto-link name and
-    // no nested manuscript at all.
-    let none = BTreeMap::new();
-    check(check_new_violations(
-        BookGraph {
-            entries: &none,
-            templates: &templates,
-        },
-        BookGraph {
-            entries: &entries,
-            templates: &templates,
-        },
-    ))?;
+    // A name two linked entries share is kept as 0.1 had it: 0.1 linked every
+    // element, chapter and idea and let a chapter take an element's name
+    // (`entity-link-names.ts`), so the import turns them all on
+    // (`kernel-v5.md` §16 「从 0.1 导入」) and readers mark the later one
+    // (`resolve_autolink_name_conflicts`), as after a merge. The sample books
+    // keep their names unique ([`validate_names`]).
     for membership in &memberships {
+        // Kept for an entry in Recently Deleted (either end), read as
+        // absent until it comes back: the state format 5's own trash leaves.
+        if [&membership.member, &membership.host]
+            .iter()
+            .any(|id| entries.get(*id).is_some_and(|e| e.is_trashed()))
+        {
+            continue;
+        }
         check(check_membership(
             &membership.host,
             &membership.member,

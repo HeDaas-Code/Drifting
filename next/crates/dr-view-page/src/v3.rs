@@ -12,7 +12,6 @@ use std::rc::Rc;
 pub struct BodyModule {
     host: ModuleHost,
     focus: FocusHandle,
-    title_first: bool,
     editor: Option<Entity<ChapterEditor>>,
     reveal: Option<Lines>,
     loading: Option<Task<()>>,
@@ -20,12 +19,14 @@ pub struct BodyModule {
     /// The entry page's scroll, handed to the body's editor (it scrolls the
     /// page to follow the caret and keep the text in place).
     page_scroll: Option<dr_editor::PageScroll>,
+    page_draws_lines: bool,
     _links: Option<Subscription>,
 }
 
 pub fn register(cx: &mut App) {
     crate::whole::register(cx);
     crate::media::register(cx);
+    crate::custom::register(cx);
     dr_shell::v3::add_module_view(cx, "prose", |host, window, cx| {
         let page = host.page.clone();
         let view = cx.new(|cx| BodyModule::new(host, window, cx));
@@ -45,6 +46,7 @@ pub fn register(cx: &mut App) {
         let refresh = view.downgrade();
         let reveal = view.downgrade();
         let scroll = view.downgrade();
+        let ticks = view.downgrade();
         Rendered::new(view)
             .focus(focus)
             .on_refresh(move |book, cx| {
@@ -59,7 +61,21 @@ pub fn register(cx: &mut App) {
                     .ok();
             })
             .on_page_scroll(move |page, cx| {
-                scroll.update(cx, |v, cx| v.set_page_scroll(page, cx)).ok();
+                scroll
+                    .update(cx, |v, cx| {
+                        v.page_draws_lines = true;
+                        v.set_page_scroll(page, cx);
+                    })
+                    .ok();
+            })
+            .on_tick_strip(move |_, cx| {
+                let module = ticks.upgrade()?;
+                let editor = module.read(cx).editor()?;
+                let prose = editor.read(cx).editor().clone();
+                if !prose.read(cx).has_ticks() {
+                    return None;
+                }
+                Some(prose.update(cx, |p, cx| p.tick_strip(cx)))
             })
     });
 }
@@ -67,10 +83,8 @@ pub fn register(cx: &mut App) {
 impl BodyModule {
     pub fn new(host: ModuleHost, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let title_first =
-            crate::NewTitles::pending(&format!("body:{}/{}", host.entry, host.module.id), cx);
         cx.on_focus(&focus, window, |v, window, cx| {
-            if !v.title_first
+            if !crate::NewTitles::pending_entry(&v.host.entry, cx)
                 && let Some(editor) = &v.editor
             {
                 let prose = editor.read(cx).editor().clone();
@@ -83,12 +97,12 @@ impl BodyModule {
         let mut view = Self {
             host,
             focus,
-            title_first,
             editor: None,
             reveal: None,
             loading: None,
             error: None,
             page_scroll: None,
+            page_draws_lines: false,
             _links: None,
         };
         view.load(window, cx);
@@ -161,12 +175,21 @@ impl BodyModule {
                             let labels = [k::BODY, k::H1, k::H2, k::H3, k::QUOTE, k::RULE]
                                 .map(|key| dr_shell::t(cx, key));
                             let entry_label = dr_shell::t(cx, k::ENTRIES);
+                            let relation_labels = relation_labels(cx);
                             e.assist().update(cx, |a, _| {
                                 a.set_block_labels(labels);
                                 a.set_entry_label(entry_label);
+                                a.set_relation_labels(relation_labels);
+                                if view.page_draws_lines {
+                                    a.set_page_relation_layer();
+                                }
                             });
                             e.set_base_style(base, cx);
                             e.set_decor_looks(looks, cx);
+                            e.set_commit_playback(
+                                Some(dr_editor::CommitPlaybackOptions::new("agent:")),
+                                cx,
+                            );
                             e.set_chrome(
                                 Some(Rc::new(
                                     crate::Chrome::with_book(page, host.page.book.clone())
@@ -270,11 +293,8 @@ impl Render for BodyModule {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The shell may focus this wrapper before its asynchronous editor and
         // title exist. Do not queue prose focus over the new title's handoff.
-        if self.title_first && crate::entry_head::title_focused(&self.host.entry, window, cx) {
-            self.title_first = false;
-        }
-        if !self.title_first
-            && self.focus.is_focused(window)
+        if self.focus.is_focused(window)
+            && !crate::NewTitles::pending_entry(&self.host.entry, cx)
             && let Some(editor) = &self.editor
         {
             let prose = editor.read(cx).editor().clone();
@@ -288,7 +308,7 @@ impl Render for BodyModule {
             .id(SharedString::from(body_id))
             .debug_selector(move || body_dbg.clone())
             .track_focus(&self.focus)
-            .min_h(px(160.))
+            .when(self.host.module.config.in_book, |el| el.min_h(px(160.)))
             .w_full()
             .min_w_0()
             .children(self.editor.clone())
@@ -306,6 +326,39 @@ impl Render for BodyModule {
     }
 }
 
+/// The relation layer's words (RL, `kernel-v5.md` §19).
+pub(crate) fn relation_labels(cx: &App) -> dr_editor::assist::relate::RelationLabels {
+    use dr_i18n::keys::v5_relations_prose as k;
+    dr_editor::assist::relate::RelationLabels {
+        create: dr_shell::t(cx, k::CREATE),
+        confirm: dr_shell::t(cx, k::CONFIRM),
+        cancel: dr_shell::t(cx, dr_i18n::keys::common::CANCEL),
+        direction: dr_shell::t(cx, k::DIRECTION),
+        other_entry: dr_shell::t(cx, k::OTHER_ENTRY),
+        relation: dr_shell::t(cx, k::RELATION),
+        change: dr_shell::t(cx, k::CHANGE),
+        auto_link: dr_shell::t(cx, dr_i18n::keys::v3_levels::AUTO_LINK),
+    }
+}
+
+/// A relation placed in the prose: the right column shows its row
+/// (`dr_shell::actions::RevealRelationRow`, handled by the relations rail
+/// on the workspace; with no rail nothing happens).
+pub fn bind_relations<T: 'static>(
+    assist: &Entity<dr_editor::assist::Assist>,
+    window: &mut Window,
+    cx: &mut Context<T>,
+) -> Subscription {
+    cx.subscribe_in(assist, window, move |_, _, event, window, cx| {
+        if let dr_editor::assist::AssistEvent::RelationPlaced { row } = event {
+            window.dispatch_action(
+                Box::new(dr_shell::actions::RevealRelationRow { row: row.clone() }),
+                cx,
+            );
+        }
+    })
+}
+
 /// The G1 hosts consume v3 entity links directly until the shell registers module editors.
 pub(crate) fn bind_links<T: 'static>(
     assist: &Entity<dr_editor::assist::Assist>,
@@ -314,7 +367,17 @@ pub(crate) fn bind_links<T: 'static>(
     cx: &mut Context<T>,
 ) -> Subscription {
     let host = host.clone();
-    cx.subscribe_in(assist, window, move |_, _, event, window, cx| {
+    let relations = bind_relations(assist, window, cx);
+    // The link card's 「自动链接」 (`kernel-v5.md` §16): a refused write
+    // says 「未能保存」.
+    let switch_host = host.clone();
+    let switches = cx.subscribe_in(assist, window, move |_, _, event, _, cx| {
+        if let dr_editor::assist::AssistEvent::AutoLink { entry, on } = event {
+            dr_shell::v3::page::set_auto_link(&switch_host, entry, *on, false, cx);
+        }
+    });
+    let relations = Subscription::join(relations, switches);
+    let links = cx.subscribe_in(assist, window, move |_, _, event, window, cx| {
         let dr_editor::assist::AssistEvent::OpenLink { target, module, .. } = event else {
             return;
         };
@@ -349,5 +412,6 @@ pub(crate) fn bind_links<T: 'static>(
                 })
                 .ok();
         });
-    })
+    });
+    Subscription::join(links, relations)
 }

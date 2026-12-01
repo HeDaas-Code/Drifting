@@ -82,7 +82,9 @@ The official build sends a report when Drifting fails: an uncaught error, a
 crash, a failed database open, a Yjs load or local save failure, or a stopped
 sync. A report contains the error kind, a shortened and sanitized message,
 stack frames, the app version, platform, a random installation ID and a few
-non-identifying context values. Long runs of prose-like text and home-directory
+diagnostic context values. Reports sent to Drifting Hosted may include the
+device's operating system version and the app's source revision. Long runs of
+prose-like text and home-directory
 paths are removed. When you are signed in, the report includes your account so
 the maintainer can follow up.
 
@@ -99,11 +101,12 @@ unless you write a note and choose **Send**; the note goes out as feedback
 ## Feedback
 
 **Send feedback** (account menu, Settings → About) sends what you write only
-when you choose **Send**: your message, the reply-to address you leave in the
-form (your account email by default, or none), and, unless you switch it off,
-the sanitized diagnostic summary you can preview in the form. Drifting never
-attaches manuscript text, project data, the database or credentials. When you
-are signed in, the feedback includes your account.
+when you choose **Send**: your message, the reply-to address you enter in the
+form (your account email by default; a note after a crash can go without one),
+and, unless you switch it off, the sanitized diagnostic summary you can
+preview in the form. Drifting never attaches manuscript text, project data,
+the database or credentials. When you are signed in, the feedback includes
+your account.
 
 Feedback goes to the official service at `https://api.drifting.cc` and is
 emailed to the maintainer, so they can answer you. It does not depend on the
@@ -128,8 +131,6 @@ until you connect one in **Settings → Models & API**.
   wait on the device and are deleted after 30 days unless you keep them. A kept
   image becomes a material, with the prompt recorded alongside it, and syncs
   like any other material. See [image generation](docs/image-generation.md).
-- **Voice dictation** is optional. With an Alibaba Cloud DashScope key, recorded
-  audio and a list of the project's names go directly to DashScope.
 - **Background Agent work.** With a provider connected, Project Home's daily
   check-in and auto-organize send recently changed prose to your selected
   provider without a separate request each time. Both can be turned off in

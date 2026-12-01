@@ -26,6 +26,7 @@ use gpui::{
 };
 
 use crate::model;
+mod custom;
 mod guidance;
 mod levels;
 
@@ -36,6 +37,8 @@ enum Binding {
     ModuleName(String),
     FieldName(String, String),
     Options(String, String),
+    DefaultValue(String, String),
+    ProseBoilerplate(String),
     AgentName,
     AgentDescription,
     AgentInstructions,
@@ -77,19 +80,24 @@ impl Binding {
                 .find(|m| &m.id == id)
                 .map(|m| m.name.clone())
                 .unwrap_or_default(),
-            Self::FieldName(m, f) | Self::Options(m, f) => t
+            Self::FieldName(m, f) | Self::Options(m, f) | Self::DefaultValue(m, f) => t
                 .modules
                 .iter()
                 .find(|x| &x.id == m)
                 .and_then(|m| m.config.defs.iter().find(|x| &x.id == f))
-                .map(|f| {
-                    if matches!(self, Self::Options(..)) {
-                        f.options.join("\n")
-                    } else {
-                        f.name.clone()
-                    }
+                .map(|f| match self {
+                    Self::Options(..) => f.options.join("\n"),
+                    Self::DefaultValue(..) => match f.default_value.as_ref() {
+                        Some(FieldValue::Text(s)) => s.clone(),
+                        Some(FieldValue::Number(n)) => n.to_string(),
+                        Some(FieldValue::Bool(b)) => b.to_string(),
+                        Some(FieldValue::List(xs)) => xs.join("\n"),
+                        _ => String::new(),
+                    },
+                    _ => f.name.clone(),
                 })
                 .unwrap_or_default(),
+            Self::ProseBoilerplate(_) => String::new(),
         }
     }
     fn set(&self, t: &mut EntryTemplate, value: String) {
@@ -126,25 +134,43 @@ impl Binding {
                     }
                 }
             }
-            Self::FieldName(m, f) | Self::Options(m, f) => {
+            Self::FieldName(m, f) | Self::Options(m, f) | Self::DefaultValue(m, f) => {
                 if let Some(f) = t
                     .modules
                     .iter_mut()
                     .find(|x| &x.id == m)
                     .and_then(|m| m.config.defs.iter_mut().find(|x| &x.id == f))
                 {
-                    if matches!(self, Self::Options(..)) {
-                        f.options = value
-                            .lines()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned)
-                            .collect();
-                    } else {
-                        f.name = value;
+                    match self {
+                        Self::Options(..) => {
+                            f.options = value
+                                .lines()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned)
+                                .collect();
+                        }
+                        Self::DefaultValue(..) => {
+                            let trimmed = value.trim();
+                            f.default_value = if trimmed.is_empty() {
+                                None
+                            } else if f.field_type == "number" {
+                                trimmed
+                                    .parse::<f64>()
+                                    .ok()
+                                    .filter(|n| n.is_finite())
+                                    .map(FieldValue::Number)
+                            } else {
+                                Some(FieldValue::Text(value))
+                            };
+                        }
+                        _ => {
+                            f.name = value;
+                        }
                     }
                 }
             }
+            Self::ProseBoilerplate(_) => {}
         }
     }
 }
@@ -196,6 +222,13 @@ pub struct TemplateEditor {
     preview_open: bool,
     preview_cache: crate::preview::Cache,
     preview_task: Option<gpui::Task<()>>,
+    /// My modules (`custom_module.list`, CM3): the 「添加模块」 menu's
+    /// section, and which of the template's modules follow them.
+    my_modules: Option<Vec<dr_workspace::commands::v3::custom_module::ModuleSummary>>,
+    /// Template prose boilerplate per prose module (`template:<book>/<tpl>/<mod>`).
+    base_prose: BTreeMap<String, String>,
+    draft_prose: BTreeMap<String, String>,
+    _my_modules: Option<dr_store::LibrarySubscription>,
     _book: Option<Subscription>,
 }
 impl Focusable for TemplateEditor {
@@ -214,6 +247,9 @@ pub fn type_label(kind: &str, cx: &App) -> SharedString {
         "children" => k::CHILDREN,
         "members" => dr_i18n::keys::v3_shell::ATTACHED_ENTRIES,
         "media" => k::MEDIA,
+        // A custom module (`custom-modules.md` §7, §9): the row says 「模块」
+        // until the template editor learns to tell 「我的模块」 apart (CM3).
+        "custom" => k::MODULES,
         "text" => k::TEXT,
         "long_text" => k::LONG_TEXT,
         "number" => k::NUMBER,
@@ -257,8 +293,16 @@ impl TemplateEditor {
             preview_open: false,
             preview_cache: crate::preview::Cache::default(),
             preview_task: None,
+            my_modules: None,
+            base_prose: BTreeMap::new(),
+            draft_prose: BTreeMap::new(),
+            _my_modules: None,
             _book: None,
         };
+        this.listen_my_modules(cx);
+        if !this.creating {
+            this.load_prose_templates(cx);
+        }
         if let Some(workspace) = this.host.workspace.upgrade() {
             this._book = Some(
                 cx.observe_in(&workspace, window, |this, workspace, window, cx| {
@@ -368,7 +412,79 @@ impl TemplateEditor {
         self.saving
     }
     pub fn dirty(&self) -> bool {
-        self.base.as_ref() != Some(&self.draft)
+        self.base.as_ref() != Some(&self.draft) || self.prose_dirty()
+    }
+
+    fn prose_dirty(&self) -> bool {
+        self.draft
+            .modules
+            .iter()
+            .filter(|m| m.kind == "prose")
+            .any(|m| {
+                let d = self
+                    .draft_prose
+                    .get(&m.id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let b = self.base_prose.get(&m.id).map(String::as_str).unwrap_or("");
+                d != b
+            })
+    }
+
+    fn load_prose_templates(&mut self, cx: &mut Context<Self>) {
+        let lib = self.host.library.clone();
+        let book = self.host.book_id.clone();
+        let owner = self.draft.id.clone();
+        let mods: Vec<String> = self
+            .draft
+            .modules
+            .iter()
+            .filter(|m| m.kind == "prose")
+            .map(|m| m.id.clone())
+            .collect();
+        if mods.is_empty() {
+            return;
+        }
+        let task = cx.background_spawn(async move {
+            let mut out = BTreeMap::new();
+            for mid in mods {
+                if let Ok(resp) = lib.call(
+                    &dr_workspace::Actor::User,
+                    "module.read_prose",
+                    serde_json::json!({
+                        "book": book,
+                        "owner": owner,
+                        "module": mid,
+                        "template": true,
+                    }),
+                ) && let Some(paras) = resp["output"]["paragraphs"].as_array()
+                {
+                    let text: String = paras
+                        .iter()
+                        .filter_map(|p| p["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if !text.is_empty() {
+                        out.insert(mid, text);
+                    }
+                }
+            }
+            out
+        });
+        cx.spawn(async move |this, cx| {
+            let loaded = task.await;
+            let _ = this.update(cx, |this, cx| {
+                for (mid, text) in loaded {
+                    let untouched = this.draft_prose.get(&mid) == this.base_prose.get(&mid);
+                    this.base_prose.insert(mid.clone(), text.clone());
+                    if untouched {
+                        this.draft_prose.insert(mid, text);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn follow(&mut self, book: Rc<Book>, window: &Window, cx: &mut Context<Self>) {
@@ -470,7 +586,12 @@ impl TemplateEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let value = binding.value(&self.draft);
+        let value = match &binding {
+            Binding::ProseBoilerplate(mid) => {
+                self.draft_prose.get(mid).cloned().unwrap_or_default()
+            }
+            _ => binding.value(&self.draft),
+        };
         if !self.inputs.contains_key(&binding) {
             let id: SharedString = format!("k5-{:?}", binding).into();
             let which = binding.clone();
@@ -485,7 +606,11 @@ impl TemplateEditor {
                     window,
                     move |this, _, event: &FieldEvent, window, cx| match event {
                         FieldEvent::Changed(value) => {
-                            which.set(&mut this.draft, value.clone());
+                            if let Binding::ProseBoilerplate(mid) = &which {
+                                this.draft_prose.insert(mid.clone(), value.clone());
+                            } else {
+                                which.set(&mut this.draft, value.clone());
+                            }
                             cx.notify();
                         }
                         FieldEvent::Cancelled => this.cancel_field(&which, window, cx),
@@ -504,7 +629,11 @@ impl TemplateEditor {
                     window,
                     move |this, _, event: &FieldEvent, window, cx| match event {
                         FieldEvent::Changed(value) => {
-                            which.set(&mut this.draft, value.clone());
+                            if let Binding::ProseBoilerplate(mid) = &which {
+                                this.draft_prose.insert(mid.clone(), value.clone());
+                            } else {
+                                which.set(&mut this.draft, value.clone());
+                            }
                             cx.notify();
                         }
                         FieldEvent::Cancelled => this.cancel_field(&which, window, cx),
@@ -574,17 +703,65 @@ impl TemplateEditor {
             self.draft.clone(),
         );
         let submitted = draft.clone();
-        let task =
-            cx.background_spawn(async move { model::save(&lib, &book, base.as_ref(), &draft) });
         let workspace = self.host.workspace.clone();
+        let template_id = draft.id.parse::<dr_model::id::EntryTemplateId>().ok();
+        if let Some(id) = &template_id {
+            let _ = workspace.update(cx, |ws, cx| ws.template_saving(id, true, cx));
+        }
+        let prose_writes: Vec<(String, String)> = self
+            .draft
+            .modules
+            .iter()
+            .filter(|m| m.kind == "prose")
+            .filter_map(|m| {
+                let d = self
+                    .draft_prose
+                    .get(&m.id)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let b = self.base_prose.get(&m.id).map(String::as_str).unwrap_or("");
+                (d != b).then(|| (m.id.clone(), d.to_owned()))
+            })
+            .collect();
+        let submitted_prose = prose_writes.clone();
+        let task = cx.background_spawn(async move {
+            let saved = model::save(&lib, &book, base.as_ref(), &draft)?;
+            for (mid, text) in &prose_writes {
+                let paragraphs: Vec<serde_json::Value> = if text.is_empty() {
+                    Vec::new()
+                } else {
+                    text.lines()
+                        .map(|line| serde_json::json!({ "text": line }))
+                        .collect()
+                };
+                lib.call(
+                    &dr_workspace::Actor::User,
+                    "module.set_prose",
+                    serde_json::json!({
+                        "book": book,
+                        "owner": saved.id,
+                        "module": mid,
+                        "template": true,
+                        "paragraphs": paragraphs,
+                    }),
+                )?;
+            }
+            Ok::<_, dr_workspace::WsError>(saved)
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            if let Some(id) = &template_id {
+                let _ = workspace.update(cx, |ws, cx| ws.template_saving(id, false, cx));
+            }
             let failed = result.is_err();
             let gone = this
                 .update(cx, |this, cx| {
                     this.saving = false;
                     match result {
                         Ok(saved) => {
+                            for (mid, text) in &submitted_prose {
+                                this.base_prose.insert(mid.clone(), text.clone());
+                            }
                             match model::reconcile(&submitted, &this.draft, &saved) {
                                 Ok(draft) => this.draft = draft,
                                 Err(_) => this.error = Some(true),
@@ -608,7 +785,8 @@ impl TemplateEditor {
             // Stored as the panel closed and the editor went with it: a
             // refusal still reaches the author.
             if gone && failed {
-                let _ = workspace.update(cx, |ws, cx| ws.toast(t(cx, common::SAVE_FAILED), cx));
+                let _ =
+                    workspace.update(cx, |ws, cx| ws.toast_error(t(cx, common::SAVE_FAILED), cx));
             }
         })
         .detach();
@@ -619,7 +797,7 @@ impl TemplateEditor {
         self.picker = Some((picker, window.mouse_position()));
         cx.notify();
     }
-    fn picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn picker(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (which, at) = self.picker.clone()?;
         let values: Vec<&str> = match which {
             // Any template takes any module, 「下面的条目」 once.
@@ -652,6 +830,8 @@ impl TemplateEditor {
                 })),
             );
         }
+        let theme = Theme::of(window, cx);
+        menu = self.my_modules_menu(menu, &theme, cx);
         let list = div()
             .id("k5-menu-scroll")
             .max_h(px(560.))
@@ -734,6 +914,7 @@ impl TemplateEditor {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = Theme::of(window, cx);
+        let p = theme.palette;
         let mid = module.id.clone();
         let owner = cx.entity_id();
         let label: SharedString = module.name.clone().into();
@@ -783,7 +964,16 @@ impl TemplateEditor {
                         .child(sand::icon(Icon::Grip, 14., theme.palette.ink(4).solid())),
                 )
                 .child(name)
-                .child(type_label(&module.kind, cx))
+                .child(if module.kind == "custom" {
+                    self.custom_kind(module, cx)
+                } else {
+                    type_label(&module.kind, cx)
+                })
+                .children(if module.kind == "custom" {
+                    self.custom_link(module, cx)
+                } else {
+                    None
+                })
                 .child(
                     Button::new(
                         SharedString::from(format!("k5-remove-{mid}")),
@@ -837,6 +1027,38 @@ impl TemplateEditor {
                     )
                     .child(switch_label),
             );
+            if self.compact.is_none() {
+                let bp = self.field(
+                    Binding::ProseBoilerplate(mid.clone()),
+                    t(cx, k::DEFAULT_PROSE),
+                    true,
+                    window,
+                    cx,
+                );
+                row = row.child(
+                    div()
+                        .pl(px(22.))
+                        .pt(px(4.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .font_role(Role::Ui)
+                                .type_px(theme.scale.caption, theme.scale.line_caption)
+                                .text_color(p.ink(3).solid())
+                                .child(t(cx, k::DEFAULT_PROSE)),
+                        )
+                        .child(
+                            div()
+                                .font_role(Role::Ui)
+                                .type_px(theme.scale.caption, theme.scale.line_caption)
+                                .text_color(p.ink(4).solid())
+                                .child(t(cx, k::DEFAULT_PROSE_HINT)),
+                        )
+                        .child(bp),
+                );
+            }
         }
         for field in &module.config.defs {
             let fid = field.id.clone();
@@ -896,13 +1118,43 @@ impl TemplateEditor {
             );
             if matches!(field.field_type.as_str(), "select" | "multi_select") {
                 let input = self.field(
-                    Binding::Options(mid.clone(), fid),
+                    Binding::Options(mid.clone(), fid.clone()),
                     t(cx, k::OPTIONS),
                     true,
                     window,
                     cx,
                 );
                 row = row.child(div().pl(px(22.)).child(t(cx, k::OPTIONS)).child(input));
+            }
+            if self.compact.is_none()
+                && matches!(
+                    field.field_type.as_str(),
+                    "text" | "long_text" | "number" | "date" | "select"
+                )
+            {
+                let def_input = self.field(
+                    Binding::DefaultValue(mid.clone(), fid),
+                    t(cx, k::DEFAULT_VALUE),
+                    field.field_type == "long_text",
+                    window,
+                    cx,
+                );
+                row = row.child(
+                    div()
+                        .pl(px(22.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_role(Role::Ui)
+                                .type_px(theme.scale.caption, theme.scale.line_caption)
+                                .text_color(p.ink(3).solid())
+                                .child(t(cx, k::DEFAULT_VALUE)),
+                        )
+                        .child(def_input),
+                );
             }
         }
         row.into_any_element()
@@ -1173,7 +1425,7 @@ impl Render for TemplateEditor {
                     .on_click(cx.listener(|this, _, window, cx| this.show_full_editor(window, cx))),
                 )
             })
-            .children(self.picker(cx))
+            .children(self.picker(window, cx))
             .children(self.mark_picker());
         if self.creating && !compact {
             let close = cx.entity_id();
@@ -1193,6 +1445,147 @@ impl Render for TemplateEditor {
 mod tests {
     use super::*;
     use dr_shell::{Services, SettingsFile, ShellInfo};
+
+    #[gpui::test]
+    fn closing_a_new_full_template_pill_drops_its_blank_record_but_keeps_a_saved_edit(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::time::{Duration, Instant};
+
+        use dr_shell::actions::CloseActiveTab;
+
+        cx.executor().allow_parking();
+        let dir = tempfile::tempdir().unwrap();
+        let store = dr_store::Library::open(dir.path(), dr_workspace::library_options("0.2.0-dev"))
+            .unwrap();
+        let seed = dr_testkit::seed::generate_v3(
+            dr_testkit::seed::Preset::Tiny,
+            dr_testkit::seed::DEFAULT_SEED,
+        )
+        .unwrap();
+        let book = seed.books[0].book_id().to_string();
+        seed.write_to(&store).unwrap();
+        let lib = dr_workspace::Workspace::open(store, Default::default()).unwrap();
+        cx.update(|cx| {
+            dr_shell::init(
+                ShellInfo {
+                    app_name: "Drifting Next",
+                    bundle_id: "cc.drifting.next.dev",
+                    version: "0.2.0-dev",
+                    url_scheme: "drifting-next-dev",
+                    forced_appearance: Some(dr_ui::Appearance::Light),
+                },
+                Services {
+                    library: Some(lib.clone()),
+                    book: Some(book.clone()),
+                    ..Services::default()
+                },
+                SettingsFile::in_memory(),
+                cx,
+            );
+            crate::init(cx);
+        });
+        let (shell, vcx) = cx.add_window_view(dr_shell::Workspace::new);
+        vcx.simulate_resize(gpui::size(px(1280.), px(900.)));
+        vcx.update(|window, _| window.activate_window());
+        let wait = |vcx: &mut gpui::VisualTestContext,
+                    stage: &str,
+                    done: &mut dyn FnMut(&mut gpui::VisualTestContext) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                vcx.executor().advance_clock(Duration::from_millis(30));
+                draw(vcx);
+                if done(vcx) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "{stage}");
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        };
+        wait(vcx, "book did not open", &mut |vcx| {
+            shell.read_with(vcx, |ws, _| ws.book.id == book && !ws.shelf_open)
+        });
+        let create = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| {
+                let host = PageViewHost {
+                    workspace: shell.downgrade(),
+                    library: lib.clone(),
+                    book_id: book.clone(),
+                    book: shell.read(cx).book.clone(),
+                };
+                dr_shell::v3::create_template(host, window, cx);
+            });
+            wait(vcx, "new template pill did not open", &mut |vcx| {
+                shell.read_with(vcx, |ws, _| {
+                    ws.nav
+                        .current()
+                        .is_some_and(|target| ws.module_page(target).is_some())
+                })
+            });
+            shell.read_with(vcx, |ws, _| ws.nav.current().unwrap().clone())
+        };
+        let close = |vcx: &mut gpui::VisualTestContext| {
+            vcx.update(|window, cx| window.dispatch_action(Box::new(CloseActiveTab), cx));
+        };
+        let stored = |id: &str| {
+            Book::load(&lib, &book)
+                .unwrap()
+                .v3()
+                .unwrap()
+                .template(id)
+                .cloned()
+        };
+        let journal = || lib.journal(Some("user"), 100).unwrap();
+
+        let before = journal().len();
+        let pristine = create(vcx);
+        let Target::Template(pristine_id) = &pristine else {
+            panic!("new pill must be an entry template");
+        };
+        assert!(stored(pristine_id.as_str()).is_some());
+        close(vcx);
+        wait(vcx, "pristine full template was not removed", &mut |vcx| {
+            !shell.read_with(vcx, |ws, _| ws.nav.is_open(&pristine))
+                && stored(pristine_id.as_str()).is_none()
+        });
+        assert_eq!(
+            journal().len(),
+            before,
+            "creating and removing a blank is not an undo step"
+        );
+        let raw = lib.observe(&format!("book:{book}")).unwrap().value;
+        assert!(
+            raw["templates"].get(pristine_id.as_str()).is_none(),
+            "no trash record"
+        );
+
+        let edited = create(vcx);
+        let Target::Template(edited_id) = &edited else {
+            panic!("new pill must be an entry template");
+        };
+        let editor = shell.read_with(vcx, |ws, _| {
+            ws.module_page(&edited)
+                .unwrap()
+                .clone()
+                .downcast::<TemplateEditor>()
+                .unwrap()
+        });
+        editor.update(vcx, |editor, cx| {
+            editor.draft.name = "Synthetic edited entry template".into();
+            editor.save(cx);
+        });
+        // Close while the Save click's asynchronous write is still settling.
+        close(vcx);
+        wait(vcx, "saved template edit did not settle", &mut |vcx| {
+            !shell.read_with(vcx, |ws, _| ws.nav.is_open(&edited))
+                && !editor.read_with(vcx, |editor, _| editor.is_saving())
+        });
+        assert_eq!(
+            stored(edited_id.as_str()).unwrap().name,
+            "Synthetic edited entry template"
+        );
+        assert_eq!(journal().len(), before + 1);
+    }
 
     #[gpui::test]
     fn snapshot_refresh_keeps_focused_input_and_refuses_a_concurrent_name(

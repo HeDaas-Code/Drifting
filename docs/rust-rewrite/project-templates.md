@@ -1,6 +1,6 @@
 # 用户自己的项目模板（设计稿）
 
-2026-11-13 起草，同日按作者的两轮答复改过；2026-11-14 排进任务书 [handoff/v5-tracks.md](handoff/v5-tracks.md)（PT1 到 PT4；社区模板是第二期，还没排）。2026-11-15 随格式 5 数据层落地了 PT1（模板值与唯一校验器、从项目提取、书库 `project-template:<id>` 文档与命令、统一 `project.create`），逐字段规格定稿于 [project-template-format.md](project-template-format.md)。它接着 [kernel-v5.md](kernel-v5.md) 第 2 节「项目定义」和第 15 节第 3 条往下写：把一个项目另存成项目模板、用它新建项目、把它分享给别人。
+2026-11-13 起草，同日按作者的两轮答复改过；2026-11-14 排进任务书 `handoff/v5-tracks.md`（2026-11-18 删了，最后一版 `git show 64563601b:docs/rust-rewrite/handoff/v5-tracks.md`；还要做的在 `handoff/v5-followups.md`（2026-11-25 删了，最后一版 `git show 9cf3d2c7d:docs/rust-rewrite/handoff/v5-followups.md`））（PT1 到 PT4；社区模板是第二期，还没排）。2026-11-15 随格式 5 数据层落地了 PT1（模板值与唯一校验器、从项目提取、书库 `project-template:<id>` 文档与命令、统一 `project.create`），逐字段规格定稿于 [project-template-format.md](project-template-format.md)。它接着 [kernel-v5.md](kernel-v5.md) 第 2 节「项目定义」和第 15 节第 3 条往下写：把一个项目另存成项目模板、用它新建项目、把它分享给别人。
 
 kernel-v5 的数据层（格式 5）已交回，本页涉及 `project` 根、条目模板、媒体模块摆法与指向文件的链接等处均已对照格式 5 定稿形状更新。
 
@@ -281,6 +281,12 @@ kernel-v5 的数据层（格式 5）已交回，本页涉及 `project` 根、条
 
 原来这里写的「模板的内容不在这几处改。要改一份模板，就用它建一个项目，改好了再另存、替换原来那份」**作废**（作者第 2 轮：「模板存下来之后，应该有单独的管理的地方能改吧？」，第 3 轮改成工作区）。
 
+### 2026-11-18 的界面收尾（TS）
+
+另存进行时，名字、描述和写给 Agent 的三栏跟底下的按钮一起锁住。读项目失败和另存失败各用自己的文案，底下配警告记号。从「全部项目」新建项目时，提交期间也不能展开或收起「我的模板」。悬停卡打不开模板工作区时，在窗口底部显示带警告记号的「没能打开这个模板。」。
+
+工作区左栏没铺满时的「新建模板」编辑的是**条目模板**。打开全页药丸时先有一份默认定义，关药丸时如果定义仍和初始值一致且未被使用，直接清除，无最近删除记录或撤销步骤。已修改保存的定义照常留下。清理由 `dr-shell` 在药丸关闭且写入结束后触发，`dr-workspace` 在同一个书写入任务里比较并清除。铺满左栏的浮窗仍在草稿修改后才写入。回归在 `dr-view-templates/src/view.rs`。
+
 ## 13. 命令
 
 都是书库一级的命令，不属于某一本书。
@@ -319,7 +325,7 @@ kernel-v5 的数据层（格式 5）已交回，本页涉及 `project` 根、条
 
 都排在 kernel-v5 的数据层之后（开工信号是本地分支指针 `ready/kernel-v5-data-layer`，和 kernel-v5 的 T1 到 T8 一样）。界面的两路还要等 kernel-v5 的 T1、T2 合进 `main`，并且等作者看过原型说迁。
 
-各路的任务书在 [handoff/v5-tracks.md](handoff/v5-tracks.md)（2026-11-14 排进去的）。PT1 和 T1 到 T8 同时开工，在数据层的几个 crate 里只加不改；PT2 排在 PT1 和 T8 之后，PT3 排在 PT1、T1、T2 和原型之后，PT4 排在 PT1 和 T7 之后，各等自己的开工指针。
+各路的任务书在 `handoff/v5-tracks.md`（2026-11-18 删了，最后一版 `git show 64563601b:docs/rust-rewrite/handoff/v5-tracks.md`；还要做的在 `handoff/v5-followups.md`（2026-11-25 删了，最后一版 `git show 9cf3d2c7d:docs/rust-rewrite/handoff/v5-followups.md`））（2026-11-14 排进去的）。PT1 和 T1 到 T8 同时开工，在数据层的几个 crate 里只加不改；PT2 排在 PT1 和 T8 之后，PT3 排在 PT1、T1、T2 和原型之后，PT4 排在 PT1 和 T7 之后，各等自己的开工指针。
 
 | 路 | 做什么 | 范围 | 等谁 |
 | --- | --- | --- | --- |
