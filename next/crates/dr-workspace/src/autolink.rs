@@ -68,6 +68,7 @@ use dr_model::prose::EntityLink;
 use dr_text::autolink::{LinkMatcher, LinkName, LinkTarget};
 
 use crate::Actor;
+use crate::holder::lock;
 use crate::workspace::BookSlot;
 
 pub mod backfill;
@@ -173,38 +174,39 @@ pub(crate) type SlotLinkCache = (loro::Frontiers, CachedLinkNames, CachedLinkMat
 
 pub(crate) fn book_cache(slot: &BookSlot) -> SlotLinkCache {
     let now = slot.handle.doc().oplog_frontiers();
-    let epoch = {
-        let guard = crate::holder::lock(&slot.link_names);
-        if let Some((cached_at, names, matcher)) = &guard.1
-            && *cached_at == now
-        {
-            return (cached_at.clone(), names.clone(), matcher.clone());
-        }
-        guard.0
-    };
+    if let Some(cached) = lock(&slot.link_names).as_ref()
+        && cached.0 == now
+    {
+        return cached.clone();
+    }
+
+    // Resolve misses on the holder. A queued reader may already have
+    // filled the cache, and a commit must not advance or invalidate it
+    // between reading the names and storing the result.
+    let cache = Arc::clone(&slot.link_names);
     let book = slot.book.clone();
-    let computed = slot
-        .handle
-        .read(move |d| {
-            let frontiers = d.oplog_frontiers();
-            let names = dr_doc::v3::BorrowedBookV3::new(d, &book)
-                .map(|b| book_link_names_v3(&b.view()))
+    slot.handle
+        .read(move |doc| {
+            let now = doc.oplog_frontiers();
+            if let Some(cached) = lock(&cache).as_ref()
+                && cached.0 == now
+            {
+                return cached.clone();
+            }
+            let names = dr_doc::v3::BorrowedBookV3::new(doc, &book)
+                .map(|book| book_link_names_v3(&book.view()))
                 .unwrap_or_default();
             let matcher = Arc::new(LinkMatcher::new(names.iter().cloned()));
-            (frontiers, Arc::new(names), matcher)
+            let cached = (now, Arc::new(names), matcher);
+            *lock(&cache) = Some(cached.clone());
+            cached
         })
-        .ok();
-    if let Some((frontiers, names, matcher)) = computed {
-        let mut guard = crate::holder::lock(&slot.link_names);
-        if guard.0 == epoch {
-            guard.1 = Some((frontiers.clone(), names.clone(), matcher.clone()));
-        }
-        (frontiers, names, matcher)
-    } else {
-        let names = book_link_names_v3(&slot.reader_v3.view());
-        let matcher = Arc::new(LinkMatcher::new(names.iter().cloned()));
-        (now, Arc::new(names), matcher)
-    }
+        .unwrap_or_else(|_| {
+            let now = slot.handle.doc().oplog_frontiers();
+            let names = book_link_names_v3(&slot.reader_v3.view());
+            let matcher = Arc::new(LinkMatcher::new(names.iter().cloned()));
+            (now, Arc::new(names), matcher)
+        })
 }
 
 /// Every name of `slot`'s book (dr-text's `book_link_names`), read once

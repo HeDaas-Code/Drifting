@@ -141,7 +141,7 @@ pub(crate) struct BookSlot {
     pub book: BookId,
     pub handle: DocHandle,
     pub reader_v3: dr_doc::v3::BookReaderV3,
-    pub link_names: std::sync::Mutex<(u64, Option<crate::autolink::SlotLinkCache>)>,
+    pub link_names: Arc<Mutex<Option<crate::autolink::SlotLinkCache>>>,
     /// Each entry's own 「自动链接」, liveness, title, and aliases after the
     /// last commit that could change one (`BookViewV3::auto_link_tracks`):
     /// tracks switches turned on and newly created/restored/renamed/aliased
@@ -1655,7 +1655,7 @@ impl Workspace {
             book: book.clone(),
             handle,
             reader_v3,
-            link_names: std::sync::Mutex::new((0, None)),
+            link_names: Arc::new(Mutex::new(None)),
             switches: std::sync::Mutex::new(switches),
         });
         // dr-doc's deterministic background repair, once per open.
@@ -2127,10 +2127,9 @@ impl Inner {
                             {
                                 let mut guard = lock(&slot.link_names);
                                 if names_touched {
-                                    guard.0 = guard.0.wrapping_add(1);
-                                    guard.1 = None;
-                                } else if let Some((cached_at, _, _)) = &mut guard.1 {
-                                    *cached_at = slot.handle.doc().oplog_frontiers();
+                                    *guard = None;
+                                } else if let Some((cached_at, _, _)) = guard.as_mut() {
+                                    *cached_at = ev.frontiers.clone();
                                 }
                             }
                             if names_touched {

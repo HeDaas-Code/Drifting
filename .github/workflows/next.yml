@@ -277,12 +277,7 @@ jobs:
         run: echo "artifact=drifting-next-${{ matrix.platform }}-${COMMIT::8}" >> "$GITHUB_OUTPUT"
       - name: Build the development installer (${{ matrix.platform }})
         shell: pwsh
-        run: |
-          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
-              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
-            choco install nsis --no-progress -y | Out-Null
-          }
-          script/bundle-windows.ps1 -BuildProfile dist -Target ${{ matrix.target }}
+        run: script/bundle-windows.ps1 -BuildProfile dist -Target ${{ matrix.target }} -InstallNsis
       # Installs it for the runner's user, looks at what the installed
       # executable imports, starts it and uninstalls.
       - name: Check that the installed app starts on its own

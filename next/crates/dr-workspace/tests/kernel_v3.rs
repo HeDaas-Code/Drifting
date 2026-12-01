@@ -653,6 +653,18 @@ fn v3_autolinks_follow_the_entrys_own_switch_never_membership_or_residence() {
         &e.ws().book_link_names(&b).unwrap()
     ));
 
+    // Another entry made under `host` (it starts linked) CAN use the same name
+    // because `outsider` does not claim it.
+    let same_name = create(&e, &b, &host, "Synthetic Person", "tpl-character");
+    e.call("entry.trash", json!({"book":b,"id":same_name}));
+    // Settle the duplicate's backfill before writing matching prose.
+    // Links written before trashing remain in the CRDT.
+    assert!(
+        e.ws()
+            .wait_for_link_backfill(std::time::Duration::from_secs(20)),
+        "the duplicate's backfill settles"
+    );
+
     let chapter = create(&e, &b, &ms, "Draft", "tpl-chapter");
     e.ws()
         .call(
@@ -671,11 +683,6 @@ fn v3_autolinks_follow_the_entrys_own_switch_never_membership_or_residence() {
             .all(|r| r.marks.entities.is_empty()),
         "membership alone must not auto-link"
     );
-    // Another entry made under `host` (it starts linked) CAN use the same name
-    // because `outsider` does not claim it.
-    let same_name = create(&e, &b, &host, "Synthetic Person", "tpl-character");
-    e.call("entry.trash", json!({"book":b,"id":same_name}));
-
     e.call(
         "membership.remove",
         json!({"book":b,"host":host,"member":outsider}),
