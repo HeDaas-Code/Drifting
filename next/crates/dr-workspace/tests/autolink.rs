@@ -6,6 +6,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::*;
 use dr_workspace::Actor;
 use serde_json::{Value, json};
@@ -35,10 +37,17 @@ fn links(e: &Env, doc: &str) -> Vec<(String, String)> {
 }
 
 fn element(e: &Env, b: &str, name: &str) -> String {
-    common::acceptance::novel_entry(e.ws(), b, "tpl-character", name, None)["id"]
+    let id = common::acceptance::novel_entry(e.ws(), b, "tpl-character", name, None)["id"]
         .as_str()
         .unwrap()
-        .into()
+        .to_owned();
+    // A newly created name can schedule its own backfill. Finish it before
+    // these tests write the text whose inline links they inspect.
+    assert!(
+        e.ws().wait_for_link_backfill(Duration::from_secs(20)),
+        "the new entry's backfill settles"
+    );
+    id
 }
 
 /// A chapter the Agent writes, with `text`.
