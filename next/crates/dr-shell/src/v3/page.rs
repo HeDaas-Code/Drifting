@@ -12,7 +12,7 @@ pub use super::level_switch::{
 use super::{
     DisplaySurface, EntryHost, LevelHost, ModuleHost, Rendered,
     card::EntryAction,
-    level_switch::{host_still_valid, toast_save_failed},
+    level_switch::{host_still_valid, toast_failed, toast_save_failed},
 };
 use crate::{
     book::Book,
@@ -107,6 +107,7 @@ pub struct EntryPage {
     pub focus: FocusHandle,
     scroll: ScrollHandle,
     parts: BTreeMap<String, (String, Rendered)>,
+    overlay: Option<gpui::AnyView>,
     pub sections: Vec<Section>,
     pub revealed: Option<Lines>,
     pub synced: bool,
@@ -127,6 +128,7 @@ pub struct EntryPage {
     /// what is drawn under it), at the last render.
     first_section: usize,
     _review_focus: Subscription,
+    _module_fill: Subscription,
 }
 
 /// Where an entry page's parts stand, by its last layout, for the outline
@@ -147,6 +149,10 @@ pub struct PageGeometry {
 impl EntryPage {
     pub fn new(host: PageViewHost, target: Target, cx: &mut Context<Self>) -> Self {
         let review_focus = cx.observe_global::<crate::ReviewFocus>(|_, cx| cx.notify());
+        if !cx.has_global::<crate::workspace::FilledModule>() {
+            cx.set_global(crate::workspace::FilledModule::default());
+        }
+        let module_fill = cx.observe_global::<crate::workspace::FilledModule>(|_, cx| cx.notify());
         Self {
             full_editor: None,
             host,
@@ -154,6 +160,7 @@ impl EntryPage {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             parts: BTreeMap::new(),
+            overlay: None,
             sections: Vec::new(),
             revealed: None,
             synced: false,
@@ -163,6 +170,7 @@ impl EntryPage {
             asked: None,
             first_section: 0,
             _review_focus: review_focus,
+            _module_fill: module_fill,
         }
     }
     pub fn new_settings(
@@ -317,6 +325,22 @@ impl EntryPage {
             .unwrap_or_else(|| self.focus.clone())
     }
     /// Only the module views currently retained by this particular page.
+    /// The prose views on this entry page, in section order.
+    pub fn prose_views(&self) -> impl Iterator<Item = gpui::AnyView> + '_ {
+        self.sections
+            .iter()
+            .filter(|section| section.kind == "prose")
+            .filter_map(|section| {
+                self.parts
+                    .get(&format!("module:{}", section.id))
+                    .map(|(_, part)| part.view.clone())
+            })
+    }
+
+    pub fn scroll_handle(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
     pub(crate) fn editor_views(&self) -> Vec<(String, EntityId)> {
         self.sections
             .iter()
@@ -449,10 +473,26 @@ impl EntryPage {
                     theme.palette.ink(3).solid(),
                 ))
         });
+        let head_action = self
+            .parts
+            .get(&key)
+            .and_then(|(_, part)| part.head_action.clone())
+            .map(|action| action(window, cx));
+        let is_card = module.kind != "prose";
         div()
             .id(SharedString::from(key.clone()))
             .debug_selector(move || selector.clone())
-            .py_3()
+            .when(is_card, |el| {
+                // Smoke #17: give non-prose structured modules lightweight card styling
+                // distinct from bare prose modules.
+                el.rounded(px(dr_ui::tokens::radius::MD))
+                    .bg(theme.palette.desk.alpha(0.35))
+                    .border(px(0.5))
+                    .border_color(theme.palette.subtle_hairline())
+                    .px_4()
+                    .py_3()
+            })
+            .when(!is_card, |el| el.py_3())
             .flex()
             .flex_col()
             .gap_3()
@@ -476,7 +516,15 @@ impl EntryPage {
                             )
                             .children(mod_ul),
                     )
-                    .children(comment_btn),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .children(comment_btn)
+                            .children(head_action),
+                    ),
             )
             .children(self.parts.get(&key).map(|(_, p)| p.view.clone()))
             .into_any_element()
@@ -875,7 +923,10 @@ impl EntryPage {
                         })
                         .cursor_pointer()
                         .on_click(move |_, _, cx| {
-                            set_override(&host, &entry, "auto_link", Some(json!(!on)), cx);
+                            // The level's switch: what lives below is set
+                            // the same, new entries start that way
+                            // (`kernel-v5.md` §16).
+                            set_auto_link(&host, &entry, !on, true, cx);
                         })
                         .child(Switch::new(
                             SharedString::from(format!("v3-entry-autolink-switch-{id}")),
@@ -1033,7 +1084,116 @@ pub fn set_override(
     .detach();
 }
 
+/// Turns 「自动链接」 of `id` on or off (`kernel-v5.md` §16): the entry's own
+/// (`entry.set_auto_link`), or with `below` the level's, which sets what
+/// lives below the same (`entry.set_below_auto_link`). Held to what the page
+/// showed. Refused because a name would then be two linked entries', it
+/// says which name and whose ([`auto_link_refusal`]); any other refusal
+/// says 「未能保存」.
+pub fn set_auto_link(host: &PageViewHost, id: &str, on: bool, below: bool, cx: &mut App) {
+    if !host_still_valid(host, cx) {
+        return;
+    }
+    let Some(v) = host.book.v3() else {
+        return;
+    };
+    if v.entry(id).is_none() {
+        return;
+    }
+    let command = if below {
+        "entry.set_below_auto_link"
+    } else {
+        "entry.set_auto_link"
+    };
+    let input = json!({ "book": host.book_id, "id": id, "auto_link": on });
+    let guard = WritePreconditions {
+        require_all: false,
+        ..v.guard_for(&input)
+    };
+    let lib = host.library.clone();
+    let job = cx
+        .background_executor()
+        .spawn(async move { lib.call_guarded(&Actor::User, command, input, guard) });
+    let host = host.clone();
+    cx.spawn(async move |cx| {
+        if let Err(error) = job.await {
+            log::warn!("automatic linking write failed: {error}");
+            cx.update(|cx| match auto_link_refusal(&error, cx) {
+                Some(text) => toast_failed(&host, text, cx),
+                None => toast_save_failed(&host, cx),
+            });
+        }
+    })
+    .detach();
+}
+
+/// What a refused 「自动链接」 says when the switch would give a name to two
+/// linked entries (`V3-AUTOLINK-NAME-UNIQUE`; a level's switch says the
+/// first such name): 「没有打开：「{名字}」已经是「{另一个条目}」的名字或别名。」.
+/// `None` for any other refusal.
+pub fn auto_link_refusal(error: &dr_workspace::WsError, cx: &App) -> Option<SharedString> {
+    let dr_workspace::WsError::Violation(v) = error else {
+        return None;
+    };
+    let clash = v.clash.as_ref()?;
+    Some(tf(
+        cx,
+        keys::v3_levels::AUTO_LINK_NAME_TAKEN,
+        &[("name", &clash.name), ("other", &clash.other_title)],
+    ))
+}
+
 impl EntryPage {
+    /// The entry's own 「自动链接」, the last row of the switches at the
+    /// bottom of the page (under 「挂在这里的条目」, `kernel-v5.md` §16): its
+    /// switch and its name, grey while it is off, as the blocks' heads.
+    fn own_auto_link_row(&self, id: &str, window: &Window, cx: &App) -> AnyElement {
+        let theme = Theme::of(window, cx);
+        let p = &theme.palette;
+        let on = self
+            .host
+            .book
+            .v3()
+            .and_then(|v| v.entry(id))
+            .is_some_and(|e| e.auto_link);
+        let label = t(cx, keys::v3_levels::AUTO_LINK);
+        let host = self.host.clone();
+        let entry = id.to_owned();
+        let switch = div()
+            .id("v3-entry-own-autolink-toggle")
+            .role(gpui::Role::CheckBox)
+            .aria_label(label.clone())
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .flex_none()
+            .cursor_pointer()
+            .on_click(move |_, _, cx| set_auto_link(&host, &entry, !on, false, cx))
+            .child(Switch::new(
+                SharedString::from(format!("v3-entry-own-autolink-switch-{id}")),
+                on,
+            ));
+        div()
+            .id("v3-entry-own-autolink")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .pb_1()
+            .border_b_1()
+            .border_color(p.hairline())
+            .child(switch)
+            .child(
+                div()
+                    .font_role(FontRole::Structure)
+                    .text_color(if on { p.ink(2) } else { p.ink(4) }.solid())
+                    .child(label),
+            )
+            .into_any_element()
+    }
+
     fn render_settings(&self, full: crate::pages::RunRow, window: &Window, cx: &App) -> AnyElement {
         let Target::Entry { id, .. } = &self.target else {
             return div().into_any_element();
@@ -1059,6 +1219,7 @@ impl EntryPage {
                 body = body.child(self.block_setting(id, block, window, cx));
             }
         }
+        body = body.child(self.own_auto_link_row(id, window, cx));
         if let Some((_, settings)) = self.parts.get("settings") {
             body = body
                 .child(t(cx, keys::template_editor::CHILDREN))
@@ -1110,6 +1271,9 @@ impl Render for EntryPage {
         match self.target.clone() {
             Target::Entry { id, module } => {
                 if let Some(entry) = v3.entry(id.as_str()) {
+                    if self.overlay.is_none() {
+                        self.overlay = super::entry_overlay(self.entry_host(id.as_str(), cx), cx);
+                    }
                     let open_book = entry.level.then(|| {
                         let weak = self.host.workspace.clone();
                         let expected_book = self.host.book_id.clone();
@@ -1154,8 +1318,34 @@ impl Render for EntryPage {
                     }
                     let first_section = children.len();
                     self.first_section = first_section;
+                    // A module filling the middle column (CM2): the page is
+                    // its head and that module alone.
+                    let filled = crate::workspace::FilledModule::of(cx)
+                        .filter(|f| f.entry == id.as_str())
+                        .map(|f| f.module);
                     for section in self.sections.clone() {
+                        if filled.as_ref().is_some_and(|m| *m != section.id) {
+                            continue;
+                        }
                         let element = match Block::of(&section.kind) {
+                            Some(Block::Attached) => {
+                                // 「挂在这里的条目」, then the entry's own
+                                // 「自动链接」 (`kernel-v5.md` §16), one item
+                                // of the page's list.
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_4()
+                                    .child(self.render_block(
+                                        id.as_str(),
+                                        Block::Attached,
+                                        &section,
+                                        window,
+                                        cx,
+                                    ))
+                                    .child(self.own_auto_link_row(id.as_str(), window, cx))
+                                    .into_any_element()
+                            }
                             Some(block) => {
                                 self.render_block(id.as_str(), block, &section, window, cx)
                             }
@@ -1232,7 +1422,7 @@ impl Render for EntryPage {
             }
             _ => {}
         }
-        content
+        let page = content
             .id("v3-entry-page")
             .track_focus(&self.focus)
             .size_full()
@@ -1252,7 +1442,35 @@ impl Render for EntryPage {
             .pb_8()
             .font_role(FontRole::Structure)
             .text_color(theme.palette.ink(1).solid())
-            .into_any_element()
+            .into_any_element();
+        let ticks: Vec<AnyElement> = self
+            .sections
+            .iter()
+            .filter_map(|s| self.parts.get(&format!("module:{}", s.id)))
+            .filter_map(|(_, part)| part.tick_strip.clone())
+            .filter_map(|make| make(window, cx))
+            .collect();
+        if self.overlay.is_some() || !ticks.is_empty() {
+            div()
+                .relative()
+                .size_full()
+                .child(page)
+                .children(self.overlay.clone())
+                .when(!ticks.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(px(14.0))
+                            .children(ticks),
+                    )
+                })
+                .into_any_element()
+        } else {
+            page
+        }
     }
 }
 

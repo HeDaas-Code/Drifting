@@ -3,6 +3,7 @@
 
 pub mod consent;
 pub mod dialog;
+pub mod notices;
 pub mod settings_view;
 pub mod sync_mark;
 
@@ -21,19 +22,21 @@ use dr_shell::{
     Services, Settings,
     account::{AccountMenuAction, AccountViewInfo},
     settings::registry::{self, Section},
+    strings::tf,
     t,
 };
 use dr_ui::{
     Theme,
-    components::Button,
+    components::{Button, Dialog},
     fonts::{Role, weight},
     style::DrStyled,
     tokens::space,
 };
 use dr_view_sea::first_run::{self, Done, Step};
 use gpui::{
-    AnyElement, App, AppContext as _, BorrowAppContext as _, Global, IntoElement, ParentElement,
-    RenderImage, SharedString, Styled, Window, div, px,
+    AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Global, IntoElement,
+    ParentElement, Render, RenderImage, SharedString, Styled, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
@@ -53,13 +56,41 @@ pub const FIRST_RUN_ACCOUNT_SEEN_KEY: &str = "account.first_run_seen";
 /// Debounce delay before pushing local preference edits to Hosted.
 pub const PREFERENCE_SYNC_DEBOUNCE: Duration = Duration::from_secs(1);
 
+/// Periodic background preference pull interval while connected (matches 0.1's 5m poll).
+pub const PREFERENCE_PULL_INTERVAL: Duration = Duration::from_secs(300);
+
+const PREFERENCE_RETRY_BACKOFFS: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(45),
+    Duration::from_secs(120),
+];
+
 /// Global state for `dr-view-account`.
 pub struct Service {
     pub inner: Arc<AccountService>,
     pub state: AccountState,
     pub avatar_cache: Option<(String, Arc<RenderImage>)>,
     pub signing_out: bool,
+    /// What the account bar and Settings › Account showed when they began
+    /// waiting for a library swap (one started, one deferred behind a
+    /// release under way, or one that failed): `Some` only while they wait.
+    /// Otherwise they show `state` ([`shown_account_state`]).
+    held: Option<(AccountState, Option<Arc<RenderImage>>)>,
     preference_sync_task: Option<gpui::Task<()>>,
+    preference_pull_task: Option<gpui::Task<()>>,
+    preference_retry_task: Option<gpui::Task<()>>,
+    preference_retry_failures: u32,
+    /// How many times [`schedule_preference_sync`] queued a round.
+    preference_sync_scheduled_count: usize,
+    /// A sync round is writing what the server answered into the settings:
+    /// that is not the author changing a setting, and schedules nothing.
+    applying_remote_preferences: bool,
+    /// Recording per-key offline edit timestamps into device memory.
+    recording_preference_timestamps: bool,
+    /// The account-scoped settings as they were when last looked at, to tell
+    /// a change to one of them from a change to a device-only setting.
+    last_observed_synced: BTreeMap<String, Option<serde_json::Value>>,
 }
 
 impl Global for Service {}
@@ -97,12 +128,102 @@ impl Service {
             .and_then(|url| build_avatar_render_image(url).map(|img| (url.to_owned(), img)));
         Self {
             inner,
+            held: None,
             state,
             avatar_cache,
             signing_out: false,
             preference_sync_task: None,
+            preference_pull_task: None,
+            preference_retry_task: None,
+            preference_retry_failures: 0,
+            preference_sync_scheduled_count: 0,
+            applying_remote_preferences: false,
+            recording_preference_timestamps: false,
+            last_observed_synced: BTreeMap::new(),
         }
     }
+
+    /// Number of times [`schedule_preference_sync`] has queued a debounced sync
+    /// round while connected.
+    #[must_use]
+    pub fn preference_sync_scheduled_count(&self) -> usize {
+        self.preference_sync_scheduled_count
+    }
+
+    /// What the account bar shows now: what it held while waiting for a
+    /// library swap, otherwise `state`.
+    fn shown(&self) -> (AccountState, Option<Arc<RenderImage>>) {
+        self.held.clone().unwrap_or_else(|| {
+            (
+                self.state.clone(),
+                self.avatar_cache.as_ref().map(|(_, img)| img.clone()),
+            )
+        })
+    }
+}
+
+/// The account the account bar and Settings › Account show, its avatar, and
+/// whether a sign-out is under way. It is [`Service::state`], except while
+/// the library is being switched, or after switching failed: then it stays
+/// what it was when that began, the account whose library is open.
+#[must_use]
+pub fn shown_account_state(cx: &App) -> (AccountState, Option<Arc<RenderImage>>, bool) {
+    match cx.try_global::<Service>() {
+        Some(svc) => {
+            let (state, avatar) = svc.shown();
+            (state, avatar, svc.signing_out)
+        }
+        None => (
+            AccountState {
+                hosted_configured: false,
+                origin: None,
+                status: SessionStatus::SignedOut,
+                user: None,
+                providers: dr_account::AuthProviders::default(),
+                active_library_dir: PathBuf::new(),
+                is_account_library: false,
+            },
+            None,
+            false,
+        ),
+    }
+}
+
+/// After a library release finished (a swap of ours, the sync supervisor's
+/// retry of one, a restore): once the open library is the one `state` names,
+/// the account bar stops waiting and shows `state`. Starts no preference
+/// sync.
+fn reconcile_shown_account(cx: &mut App) {
+    if !cx.has_global::<Service>() {
+        return;
+    }
+    let open_root = cx
+        .try_global::<Services>()
+        .and_then(|s| s.library.as_ref())
+        .map(|ws| ws.library().paths().root.clone());
+    let svc = cx.global::<Service>();
+    if open_root.as_ref() != Some(&svc.state.active_library_dir) || svc.held.is_none() {
+        return;
+    }
+    cx.update_global::<Service, _>(|svc, _| svc.held = None);
+    cx.refresh_windows();
+}
+
+/// After a 0.1 import pointed the signed-in account at its new library and
+/// that library is open (`dr-view-import`): the account state names it, so
+/// the sync supervisor, which syncs only the account's own library, connects
+/// to it. Starts no preference sync and no library swap.
+pub fn follow_library_registry(cx: &mut App) {
+    if !cx.has_global::<Service>() {
+        return;
+    }
+    let state = cx.global::<Service>().inner.reload_active_library();
+    cx.update_global::<Service, _>(|svc, _| {
+        svc.state.active_library_dir = state.active_library_dir;
+        svc.state.is_account_library = state.is_account_library;
+    });
+    reconcile_shown_account(cx);
+    cx.refresh_windows();
 }
 
 fn build_avatar_render_image(data_url: &str) -> Option<Arc<RenderImage>> {
@@ -123,13 +244,21 @@ fn build_avatar_render_image(data_url: &str) -> Option<Arc<RenderImage>> {
 /// - Hooks the sidebar & shelf account cell and menu (`dr_shell::account::set_hook`);
 /// - Registers the `Settings → Account` panel (`"account.hosted"`);
 /// - Registers the `auth/` deep-link OAuth callback handler;
-/// - Starts background session bootstrap (`GET /api/auth/get-session`).
-pub fn init(service: Service, cx: &mut App) {
+/// - Starts background session bootstrap (`GET /api/auth/get-session`);
+/// - Reads the operator's notices while signed in ([`notices`]).
+pub fn init(mut service: Service, cx: &mut App) {
     let inner = service.inner.clone();
+    if cx.has_global::<Settings>() {
+        service.last_observed_synced = explicit_synced_snapshot(Settings::read(cx));
+    }
     let initial_state = service.state.clone();
     cx.set_global(service);
+    if initial_state.hosted_configured {
+        notices::install(cx);
+    }
 
     dr_view_feedback::Service::set_session(inner.current_token(), cx);
+    dr_view_feedback::Service::set_account_email(account_email(&initial_state), cx);
 
     // Seed built-in sample books only if the startup library is the local library.
     if !initial_state.is_account_library
@@ -137,6 +266,55 @@ pub fn init(service: Service, cx: &mut App) {
     {
         first_run::write_samples(lib, cx).detach();
     }
+
+    // M35: a library swap that failed and was retried later (the sync
+    // supervisor's, `app/drifting/src/sync.rs`) brings the account bar to
+    // the account once its library is open.
+    dr_shell::release::after_release(cx, reconcile_shown_account);
+
+    // M37: changing a setting that goes with the account records its true
+    // edit timestamp (even while offline) and schedules a debounced preference
+    // sync when connected; device-only settings, BYOK, layout and what a sync
+    // round itself writes back do not.
+    dr_shell::settings::on_changed(cx, |cx| {
+        if !cx.has_global::<Service>() || !cx.has_global::<Settings>() {
+            return;
+        }
+        let next = explicit_synced_snapshot(Settings::read(cx));
+        let changed_keys: Vec<String> = cx.update_global::<Service, _>(|svc, _| {
+            if svc.recording_preference_timestamps {
+                return Vec::new();
+            }
+            let diff: Vec<String> = next
+                .iter()
+                .filter(|(k, v)| svc.last_observed_synced.get(*k) != Some(*v))
+                .map(|(k, _)| k.clone())
+                .collect();
+            svc.last_observed_synced = next;
+            if svc.applying_remote_preferences {
+                Vec::new()
+            } else {
+                diff
+            }
+        });
+        if !changed_keys.is_empty() {
+            let now_iso = current_iso_timestamp();
+            cx.update_global::<Service, _>(|svc, _| {
+                svc.recording_preference_timestamps = true;
+            });
+            Settings::update(cx, |file| {
+                let mut stored = load_stored_preference_state(file);
+                for key in &changed_keys {
+                    stored.local_changed_at.insert(key.clone(), now_iso.clone());
+                }
+                save_stored_preference_state(file, &stored);
+            });
+            cx.update_global::<Service, _>(|svc, _| {
+                svc.recording_preference_timestamps = false;
+            });
+            schedule_preference_sync(cx);
+        }
+    });
 
     // First-run Welcome / Account step (before M40's FolderStep when `init` runs before `dr_view_sea::shell::init`).
     first_run::add_step(cx, |_, cx| {
@@ -154,10 +332,10 @@ pub fn init(service: Service, cx: &mut App) {
     dr_shell::account::set_hook(cx, |cx| {
         use keys::settings::hosted::session as sess;
         use keys::user_menu as um;
-        let Some(svc) = cx.try_global::<Service>() else {
+        if !cx.has_global::<Service>() {
             return AccountViewInfo::default();
-        };
-        let state = &svc.state;
+        }
+        let (state, avatar, busy) = shown_account_state(cx);
         let signed_in = state.status.has_account();
         let display_name = state
             .user
@@ -174,7 +352,6 @@ pub fn init(service: Service, cx: &mut App) {
             SessionStatus::Offline => t(cx, sess::OFFLINE),
             SessionStatus::NeedsReauth => t(cx, sess::NEEDS_REAUTH),
         });
-        let avatar = svc.avatar_cache.as_ref().map(|(_, img)| img.clone());
         let on_header_click: Option<dr_shell::account::AccountCallback> =
             state.hosted_configured.then(|| {
                 Rc::new(|window: &mut Window, cx: &mut App| {
@@ -185,7 +362,6 @@ pub fn init(service: Service, cx: &mut App) {
         let action = if !state.hosted_configured {
             None
         } else if signed_in && state.status != SessionStatus::NeedsReauth {
-            let busy = svc.signing_out;
             let label = if busy {
                 t(cx, um::SIGNING_OUT)
             } else {
@@ -194,7 +370,7 @@ pub fn init(service: Service, cx: &mut App) {
             Some(AccountMenuAction {
                 label,
                 disabled: busy,
-                on_click: Rc::new(|_, cx| sign_out(cx)),
+                on_click: Rc::new(request_sign_out),
             })
         } else {
             Some(AccountMenuAction {
@@ -258,10 +434,116 @@ pub fn open_auth_dialog(window: &mut Window, cx: &mut App) {
     dr_shell::dialogs::show_in(handle, cx, view.into());
 }
 
+/// Opens the [`AuthDialog`] modal and immediately initiates Google PKCE OAuth.
+pub fn open_auth_dialog_google(window: &mut Window, cx: &mut App) {
+    let handle = window.window_handle();
+    let slot: Rc<std::cell::Cell<Option<gpui::EntityId>>> = Rc::new(std::cell::Cell::new(None));
+    let slot_close = slot.clone();
+    let close: dr_shell::dialogs::Close = Rc::new(move |_, cx| {
+        if let Some(id) = slot_close.get() {
+            dr_shell::dialogs::hide(cx, id);
+        }
+    });
+    let view = cx.new(|cx| {
+        let mut dialog = AuthDialog::new(close, window, cx);
+        dialog.start_google(cx);
+        dialog
+    });
+    slot.set(Some(view.entity_id()));
+    dr_shell::dialogs::show_in(handle, cx, view.into());
+}
+
+/// Requests sign-out from UI entry points. If local unuploaded changes exist,
+/// opens a confirmation dialog letting the author choose between uploading
+/// first or signing out immediately; otherwise signs out directly.
+pub fn request_sign_out(window: &mut Window, cx: &mut App) {
+    let pending = dr_shell::sync::pending_count(cx);
+    if pending == 0 {
+        sign_out(cx);
+        return;
+    }
+    let handle = window.window_handle();
+    let slot: Rc<std::cell::Cell<Option<gpui::EntityId>>> = Rc::new(std::cell::Cell::new(None));
+    let slot_close = slot.clone();
+    let close: dr_shell::dialogs::Close = Rc::new(move |_, cx| {
+        if let Some(id) = slot_close.get() {
+            dr_shell::dialogs::hide(cx, id);
+        }
+    });
+    let view = cx.new(|_| SignOutDialog { pending, close });
+    slot.set(Some(view.entity_id()));
+    dr_shell::dialogs::show_in(handle, cx, view.into());
+}
+
+struct SignOutDialog {
+    pending: usize,
+    close: dr_shell::dialogs::Close,
+}
+
+impl Render for SignOutDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use keys::auth::sign_out as so;
+        let theme = Theme::of(window, cx);
+        let p = theme.palette;
+        let s = theme.scale;
+        let close_cancel = self.close.clone();
+        let close_now = self.close.clone();
+        let close_upload = self.close.clone();
+        let close_x = self.close.clone();
+
+        let body = div()
+            .font_role(Role::Ui)
+            .type_px(s.secondary, s.line_body)
+            .text_color(p.ink(2).solid())
+            .child(dr_ui::text::wrapped(tf(
+                cx,
+                so::PENDING,
+                &[("count", &self.pending)],
+            )));
+
+        div().child(
+            Dialog::new("sign-out-confirm-dialog", t(cx, so::TITLE))
+                .width(420.0)
+                .on_close(move |window, cx| close_x(window, cx))
+                .body(body)
+                .action(
+                    Button::new("sign-out-cancel", t(cx, keys::common::CANCEL))
+                        .text()
+                        .on_click(move |_, window, cx| close_cancel(window, cx)),
+                )
+                .action(Button::new("sign-out-now", t(cx, so::NOW)).on_click(
+                    move |_, window, cx| {
+                        close_now(window, cx);
+                        sign_out_immediate(cx);
+                    },
+                ))
+                .action(
+                    Button::new("sign-out-upload-first", t(cx, so::UPLOAD_FIRST))
+                        .primary()
+                        .on_click(move |_, window, cx| {
+                            close_upload(window, cx);
+                            sign_out(cx);
+                        }),
+                ),
+        )
+    }
+}
+
 /// Drains pending Hosted sync uploads (via [`dr_shell::sync::run_before_sign_out`])
 /// while the session token is still valid, then signs out of the current Hosted
 /// account in the background and switches back to the local library.
 pub fn sign_out(cx: &mut App) {
+    sign_out_with_drain(true, cx);
+}
+
+/// Signs out of the current Hosted account immediately without waiting for
+/// pending uploads to drain (local changes remain in the account's library on
+/// this device until the next sign-in).
+pub fn sign_out_immediate(cx: &mut App) {
+    sign_out_with_drain(false, cx);
+}
+
+fn sign_out_with_drain(drain: bool, cx: &mut App) {
     let Some(inner) = cx
         .try_global::<Service>()
         .filter(|s| !s.signing_out)
@@ -273,7 +555,11 @@ pub fn sign_out(cx: &mut App) {
         svc.signing_out = true;
     });
     cx.refresh_windows();
-    let pre_drain = dr_shell::sync::run_before_sign_out(cx);
+    let pre_drain = if drain {
+        dr_shell::sync::run_before_sign_out(cx)
+    } else {
+        None
+    };
     cx.spawn(async move |cx| {
         if let Some(drain_fut) = pre_drain {
             drain_fut.await;
@@ -316,6 +602,12 @@ pub fn handle_oauth_deep_link(url: String, cx: &mut App) {
     .detach();
 }
 
+/// The signed-in account's email, which the feedback dialog opens with as its
+/// reply-to address (0.1's `hostedUser.email`).
+pub fn account_email(state: &AccountState) -> Option<String> {
+    state.user.as_ref().map(|user| user.email.clone())
+}
+
 /// Applies a new [`AccountState`] to the global [`Service`], updates `dr_view_feedback`,
 /// marks the first-run welcome step as answered when signed in, and switches the open
 /// `dr_store::Library` via `dr_shell::library::replace` if `active_library_dir` changed.
@@ -325,6 +617,7 @@ pub fn apply_account_state(state: AccountState, cx: &mut App) {
     }
     let token = cx.global::<Service>().inner.current_token();
     dr_view_feedback::Service::set_session(token, cx);
+    dr_view_feedback::Service::set_account_email(account_email(&state), cx);
 
     if state.status.has_account() {
         Settings::set_device_memory(cx, FIRST_RUN_ACCOUNT_SEEN_KEY, Some(true.into()));
@@ -334,7 +627,8 @@ pub fn apply_account_state(state: AccountState, cx: &mut App) {
     let is_account_lib = state.is_account_library;
 
     let is_connected = state.status == SessionStatus::Connected;
-    cx.update_global::<Service, _>(|svc, _| {
+    let shown_before = cx.update_global::<Service, _>(|svc, _| {
+        let shown_before = svc.shown();
         let next_avatar_url = state
             .user
             .as_ref()
@@ -355,13 +649,90 @@ pub fn apply_account_state(state: AccountState, cx: &mut App) {
             }
         }
         svc.state = state;
+        shown_before
     });
 
-    switch_library_if_needed(target_dir, is_account_lib, cx);
+    // The account bar changes with the library: at once when no swap is
+    // needed, otherwise it holds what it showed until the swap succeeded
+    // ([`reconcile_shown_account`]). Already holding, it keeps what it holds:
+    // that is still the open library's account.
+    let waits = switch_library_if_needed(target_dir, is_account_lib, cx);
+    cx.update_global::<Service, _>(|svc, _| {
+        if !waits {
+            svc.held = None;
+        } else if svc.held.is_none() {
+            svc.held = Some(shown_before);
+        }
+    });
     if is_connected {
         sync_preferences_now(cx);
+        ensure_periodic_preference_pull(cx);
+    } else {
+        cx.update_global::<Service, _>(|svc, _| {
+            svc.preference_pull_task = None;
+            svc.preference_retry_task = None;
+            svc.preference_retry_failures = 0;
+        });
     }
+    notices::account_changed(cx);
     cx.refresh_windows();
+}
+
+fn ensure_periodic_preference_pull(cx: &mut App) {
+    let already_running = cx
+        .try_global::<Service>()
+        .is_some_and(|svc| svc.preference_pull_task.is_some());
+    if already_running {
+        return;
+    }
+    let task = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor()
+                .timer(PREFERENCE_PULL_INTERVAL)
+                .await;
+            let keep_going = cx.update(|cx| {
+                let connected = cx
+                    .try_global::<Service>()
+                    .is_some_and(|svc| svc.state.status == SessionStatus::Connected);
+                if connected {
+                    sync_preferences_now(cx);
+                }
+                connected
+            });
+            if !keep_going {
+                break;
+            }
+        }
+    });
+    if cx.has_global::<Service>() {
+        cx.global_mut::<Service>().preference_pull_task = Some(task);
+    }
+}
+
+fn schedule_preference_retry(cx: &mut App) {
+    let Some(delay) = cx.try_global::<Service>().and_then(|svc| {
+        if svc.state.status != SessionStatus::Connected {
+            return None;
+        }
+        let idx = (svc.preference_retry_failures as usize)
+            .min(PREFERENCE_RETRY_BACKOFFS.len().saturating_sub(1));
+        Some(PREFERENCE_RETRY_BACKOFFS[idx])
+    }) else {
+        return;
+    };
+    let task = cx.spawn(async move |cx| {
+        cx.background_executor().timer(delay).await;
+        cx.update(|cx| {
+            if cx.has_global::<Service>() {
+                cx.global_mut::<Service>().preference_retry_task = None;
+            }
+            sync_preferences_now(cx);
+        });
+    });
+    cx.update_global::<Service, _>(|svc, _| {
+        svc.preference_retry_failures = svc.preference_retry_failures.saturating_add(1);
+        svc.preference_retry_task = Some(task);
+    });
 }
 
 /// Schedules a debounced (1s) M37 preference sync round when connected.
@@ -378,7 +749,10 @@ pub fn schedule_preference_sync(cx: &mut App) {
             .await;
         cx.update(sync_preferences_now);
     });
-    cx.global_mut::<Service>().preference_sync_task = Some(task);
+    cx.update_global::<Service, _>(|svc, _| {
+        svc.preference_sync_scheduled_count += 1;
+        svc.preference_sync_task = Some(task);
+    });
 }
 
 /// Device-memory key storing the M37 preference sync ledger and last-synced baseline.
@@ -390,6 +764,8 @@ struct StoredPreferenceState {
     ledger: PreferenceLedger,
     #[serde(default)]
     baseline: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    local_changed_at: BTreeMap<String, String>,
 }
 
 /// Whether `key` is an account-synced preference (M37).
@@ -474,11 +850,48 @@ pub fn apply_synced_preference(
         }
         return true;
     }
-    if value.is_null() {
+    // `null` is the default of a key that has no stored value (the interface
+    // language follows the system), unless the key takes it as a value (no
+    // cap on the Agent's rounds).
+    let takes_null = registry::find(key).is_some_and(|def| def.validate(value).is_some());
+    if value.is_null() && !takes_null {
         file.reset(key, None)
     } else {
         file.set(key, value.clone(), None).unwrap_or(false)
     }
+}
+
+/// Whether this device's preference sync holds a change for `key` (a ledger
+/// entry later than [`dr_account::UNCHANGED_AT`]): a value the account or
+/// this device chose, which the 0.1 import never replaces.
+pub fn has_synced_change(file: &dr_shell::SettingsFile, key: &str) -> bool {
+    load_stored_preference_state(file)
+        .ledger
+        .entries
+        .get(key)
+        .is_some_and(|e| {
+            dr_account::compare_iso_timestamps(&e.changed_at, dr_account::UNCHANGED_AT)
+                == std::cmp::Ordering::Greater
+        })
+}
+
+/// M37's [`dr_account::Adopt`]: for a key of this client that holds no
+/// change in the account's bag, the value the 0.1 client synced under its
+/// own name (`dr_shell::settings::v1`), with its change time. The 0.1
+/// entries themselves are never written: a 0.1 client may still run on
+/// another device.
+pub fn adopt_from_v1(
+    key: &str,
+    bag: &BTreeMap<String, dr_account::RemotePreference>,
+) -> Option<dr_account::RemotePreference> {
+    use dr_shell::settings::v1;
+    let old = v1::synced_source(key)?;
+    let stored = bag.get(old)?;
+    let value = v1::convert_synced(old, &stored.value, v1::this_os())?;
+    Some(dr_account::RemotePreference {
+        value,
+        changed_at: stored.changed_at.clone(),
+    })
 }
 
 /// Whether `file` has any account-synced preference awaiting upload.
@@ -499,6 +912,15 @@ fn save_stored_preference_state(file: &mut dr_shell::SettingsFile, state: &Store
     }
 }
 
+fn explicit_synced_snapshot(
+    file: &dr_shell::SettingsFile,
+) -> BTreeMap<String, Option<serde_json::Value>> {
+    synced_preference_keys()
+        .into_iter()
+        .map(|k| (k.to_owned(), read_explicit_synced_preference(file, k)))
+        .collect()
+}
+
 /// Runs an M37 preference sync round immediately on the background executor when connected.
 pub fn sync_preferences_now(cx: &mut App) {
     let Some(svc) = cx.try_global::<Service>() else {
@@ -513,18 +935,47 @@ pub fn sync_preferences_now(cx: &mut App) {
     let task = cx.spawn(async move |cx| {
         let res = cx
             .background_executor()
-            .spawn(async move { inner.sync_preferences(&keys, &local_values, &ledger) })
+            .spawn(async move {
+                inner.sync_preferences_adopting(&keys, &local_values, &ledger, &adopt_from_v1)
+            })
             .await;
-        cx.update(|cx| {
-            if let Ok(outcome) = res
-                && outcome.supported
-                && cx.has_global::<Settings>()
-            {
-                Settings::update(cx, |file| {
-                    apply_preference_sync_outcome(file, &outcome);
-                });
-                let bindings = Settings::read(cx).key_bindings();
-                dr_shell::keymap::apply(&bindings, cx);
+        cx.update(|cx| match res {
+            Ok(outcome) => {
+                if cx.has_global::<Service>() {
+                    cx.update_global::<Service, _>(|svc, _| {
+                        svc.preference_retry_failures = 0;
+                        svc.preference_retry_task = None;
+                    });
+                }
+                if outcome.supported && cx.has_global::<Settings>() {
+                    if cx.has_global::<Service>() {
+                        cx.update_global::<Service, _>(|svc, _| {
+                            svc.applying_remote_preferences = true;
+                        });
+                    }
+                    Settings::update(cx, |file| {
+                        apply_preference_sync_outcome(file, &outcome);
+                    });
+                    if cx.has_global::<Service>() {
+                        let observed = explicit_synced_snapshot(Settings::read(cx));
+                        cx.update_global::<Service, _>(|svc, _| {
+                            svc.applying_remote_preferences = false;
+                            svc.last_observed_synced = observed;
+                        });
+                    }
+                    let bindings = Settings::read(cx).key_bindings();
+                    dr_shell::keymap::apply(&bindings, cx);
+                }
+            }
+            Err(err) => {
+                if matches!(
+                    err.code,
+                    dr_account::AccountErrorCode::Network
+                        | dr_account::AccountErrorCode::RateLimited
+                        | dr_account::AccountErrorCode::Unknown
+                ) {
+                    schedule_preference_retry(cx);
+                }
             }
         });
     });
@@ -538,7 +989,8 @@ pub fn sync_preferences_blocking(
     file: &mut dr_shell::SettingsFile,
 ) -> Result<dr_account::PreferenceSyncOutcome, dr_account::AccountError> {
     let (keys, local_values, ledger) = snapshot_synced_preferences(file);
-    let outcome = service.sync_preferences(&keys, &local_values, &ledger)?;
+    let outcome =
+        service.sync_preferences_adopting(&keys, &local_values, &ledger, &adopt_from_v1)?;
     if outcome.supported {
         apply_preference_sync_outcome(file, &outcome);
     }
@@ -568,7 +1020,11 @@ fn snapshot_synced_preferences(
         if cur != base {
             let entry = ledger.entries.entry(key.to_owned()).or_default();
             if !entry.pending || entry.changed_at.is_empty() {
-                entry.changed_at = now_iso.clone();
+                entry.changed_at = stored
+                    .local_changed_at
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_else(|| now_iso.clone());
                 entry.pending = true;
             }
         }
@@ -592,6 +1048,7 @@ fn apply_preference_sync_outcome(
     let state = StoredPreferenceState {
         ledger: outcome.ledger.clone(),
         baseline,
+        local_changed_at: BTreeMap::new(),
     };
     save_stored_preference_state(file, &state);
 }
@@ -620,19 +1077,32 @@ fn current_iso_timestamp() -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}.{millis:03}Z")
 }
 
-fn switch_library_if_needed(target_dir: PathBuf, is_account_lib: bool, cx: &mut App) {
+/// Starts swapping the open library for `target_dir` when it is another
+/// one. True when the account bar is to wait (this swap, or a release
+/// already under way); false when no swap was needed. A failed swap leaves
+/// the account bar on the open library's account and says so in a toast.
+fn switch_library_if_needed(target_dir: PathBuf, is_account_lib: bool, cx: &mut App) -> bool {
     if target_dir.as_os_str().is_empty() {
-        return;
+        return false;
+    }
+    // Another release is under way (an earlier sign-in's swap, a restore):
+    // which library ends up open is not known yet, and `replace` would refuse
+    // at once. Leave the bar where it is; when that release ends,
+    // [`reconcile_shown_account`] shows `state` if its library is the one
+    // open, and the sync supervisor retries the swap if it is not.
+    if dr_shell::release::is_releasing(cx) {
+        log::info!("a library release is under way; the account bar waits for it");
+        return true;
     }
     let current_root = cx
         .try_global::<Services>()
         .and_then(|s| s.library.as_ref())
         .map(|ws| ws.library().paths().root.clone());
     let Some(current_root) = current_root else {
-        return;
+        return false;
     };
     if current_root == target_dir {
-        return;
+        return false;
     }
 
     dr_shell::library::replace(
@@ -643,8 +1113,13 @@ fn switch_library_if_needed(target_dir: PathBuf, is_account_lib: bool, cx: &mut 
         move |res, cx| {
             if let Err(err) = res {
                 log::warn!("switching library failed: {err}");
+                dr_shell::workspace::with_workspace(cx, |ws, _, cx| {
+                    let text = t(cx, keys::settings::hosted::LIBRARY_SWITCH_FAILED);
+                    ws.toast_error(text, cx);
+                });
                 return;
             }
+            reconcile_shown_account(cx);
             if !is_account_lib
                 && let Some(lib) = cx.try_global::<Services>().and_then(|s| s.library.clone())
             {
@@ -653,6 +1128,7 @@ fn switch_library_if_needed(target_dir: PathBuf, is_account_lib: bool, cx: &mut 
             cx.refresh_windows();
         },
     );
+    true
 }
 
 /// First-run welcome step (`PreAlphaFirstRunGate`): offers Email sign-in or
@@ -680,6 +1156,10 @@ impl Step for WelcomeStep {
         let theme = Theme::of(window, cx);
         let p = theme.palette;
         let s = theme.scale;
+        let google_enabled = cx
+            .try_global::<Service>()
+            .is_some_and(|svc| svc.state.providers.google);
+        let done_google = done.clone();
         let done_email = done.clone();
         let done_local = done;
 
@@ -696,6 +1176,27 @@ impl Step for WelcomeStep {
                     .text_color(p.ink(1).solid())
                     .child(t(cx, keys::pre_alpha_guide::TITLE)),
             )
+            .when(google_enabled, |el| {
+                el.child(
+                    Button::new(
+                        "first-run-google",
+                        tf(
+                            cx,
+                            keys::auth::social::CONTINUE_WITH,
+                            &[("provider", &"Google")],
+                        ),
+                    )
+                    .on_click(move |_, window, cx| {
+                        Settings::set_device_memory(
+                            cx,
+                            FIRST_RUN_ACCOUNT_SEEN_KEY,
+                            Some(true.into()),
+                        );
+                        done_google(window, cx);
+                        open_auth_dialog_google(window, cx);
+                    }),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1144,6 +1645,186 @@ mod tests {
         assert_eq!(file_b.get(AGENT_PROVIDER), Value::from("deepseek"));
     }
 
+    /// M37 over a bag a 0.1 client filled (its key names, `preference-fields.ts`):
+    /// this client takes the mapped values for keys that hold no change of
+    /// its own, newest change winning, and leaves every 0.1 entry as it was.
+    #[test]
+    fn the_01_clients_synced_preferences_are_adopted_and_left_in_the_bag() {
+        use dr_account::{PreferenceWrite, RemotePreference, UNCHANGED_AT};
+        use dr_shell::settings::registry::{
+            AGENT_MAX_MODEL_ROUNDS, AUTO_IMMERSIVE, FONT_SIZE, LINE_HEIGHT, PAGE_WIDTH,
+            PARAGRAPH_INDENT, PARAGRAPH_SPACING, THEME, TYPEWRITER, TYPEWRITER_POSITION, UI_LOCALE,
+        };
+        use dr_shell::settings::store::KEY_BINDINGS;
+        use serde_json::{Value, json};
+
+        let email = "old-prefs@example.test";
+        let server = FakeAuthServer::start();
+        server.set_require_signup_verification(false);
+        let tmp_old = TempDir::new().expect("tempdir 0.1");
+        let tmp_a = TempDir::new().expect("tempdir a");
+        let tmp_b = TempDir::new().expect("tempdir b");
+        let service = |dir: &TempDir| {
+            AccountService::new(
+                server.config(),
+                dir.path(),
+                "cc.drifting.next.dev",
+                Arc::new(SecretStore::in_memory()),
+            )
+            .expect("service")
+        };
+        let (svc_old, svc_a, svc_b) = (service(&tmp_old), service(&tmp_a), service(&tmp_b));
+        svc_old
+            .sign_up_email("Author", email, "old-prefs-password-123")
+            .expect("sign up");
+        svc_a
+            .sign_in_email(email, "old-prefs-password-123")
+            .expect("sign in a");
+        svc_b
+            .sign_in_email(email, "old-prefs-password-123")
+            .expect("sign in b");
+
+        // The bag as a 0.1 client leaves it: every synced field, the
+        // untouched ones seeded at `UNCHANGED_AT`, its full shortcut map.
+        let at = "2026-10-20T09:00:00.000Z";
+        let write = |key: &str, value: Value, changed_at: &str| PreferenceWrite {
+            key: key.into(),
+            value,
+            changed_at: changed_at.into(),
+        };
+        let bindings = json!({
+            "closeActiveTab": "Mod+W", "findInEditor": "Mod+F", "globalSearch": "Mod+Shift+F",
+            "saveCurrentEditor": "Mod+S", "goBack": "Mod+Alt+B", "goForward": "Mod+]",
+            "prevTab": "Mod+Alt+ArrowLeft", "nextTab": "Mod+Alt+ArrowRight",
+            "toggleBottomTimeline": "Mod+J", "toggleImmersiveWriting": "Mod+Shift+Enter",
+            "newEntity": "Mod+,", "closeProject": "Mod+Shift+W"
+        });
+        let old_bag = [
+            write("themeMode", json!("dark"), at),
+            write("accentColor", json!("#aa5500"), at),
+            write("agentEditRevealAnimation", json!(true), UNCHANGED_AT),
+            write("bodyFontSize", json!(19), at),
+            write("lineHeight", json!(1.7), at),
+            write("paragraphIndent", json!("two"), at),
+            write("editorIndentStep", json!(2), UNCHANGED_AT),
+            write("paragraphSpacing", json!(2.8), at),
+            write("maxLineWidth", json!(840), at),
+            write("autoImmersiveWriting", json!(false), UNCHANGED_AT),
+            write("typewriterMode", json!(true), at),
+            write("typewriterPosition", json!(60), UNCHANGED_AT),
+            write("caretColor", json!("#6b7fa6"), UNCHANGED_AT),
+            write("entityLinkColorMode", json!("contextual"), UNCHANGED_AT),
+            write("autoElementLinkEnabled", json!(true), UNCHANGED_AT),
+            write("uiLocale", json!("ja"), at),
+            write("agentTurnIterationLimit", Value::Null, at),
+            write("shortcutBindings", bindings, at),
+        ];
+        let origin = server.origin();
+        let token = svc_old.current_token().expect("0.1 token");
+        svc_old
+            .client()
+            .put_preferences(&origin, &token, &old_bag)
+            .expect("the 0.1 client's bag");
+        // Another device of this client already chose a line height.
+        svc_old
+            .client()
+            .put_preferences(
+                &origin,
+                &token,
+                &[write(LINE_HEIGHT, json!(1.3), "2026-11-01T09:00:00.000Z")],
+            )
+            .expect("a change of this client");
+        let old_entries = |bag: &BTreeMap<String, RemotePreference>| -> String {
+            let old: BTreeMap<&String, &RemotePreference> = bag
+                .iter()
+                .filter(|(k, _)| old_bag.iter().any(|w| &w.key == *k))
+                .collect();
+            assert_eq!(old.len(), old_bag.len(), "no 0.1 entry is removed");
+            serde_json::to_string(&old).unwrap()
+        };
+        let before = old_entries(&server.preferences_for(email));
+
+        // Device A: changed its font size here before signing in.
+        let mut file_a = SettingsFile::in_memory();
+        file_a.set(FONT_SIZE, json!(22), None).unwrap();
+        let out = sync_preferences_blocking(&svc_a, &mut file_a).expect("sync a");
+        assert!(out.supported);
+        assert_eq!(file_a.get(THEME), json!("dark"));
+        assert_eq!(file_a.number(FONT_SIZE), 22.0, "a newer change here wins");
+        assert_eq!(
+            file_a.number(LINE_HEIGHT),
+            1.3,
+            "a change of this client wins"
+        );
+        assert_eq!(file_a.get(PARAGRAPH_INDENT), json!("two"));
+        assert_eq!(
+            file_a.number(PARAGRAPH_SPACING),
+            2.5,
+            "clamped to this range"
+        );
+        assert_eq!(file_a.number(PAGE_WIDTH), 840.0);
+        assert!(file_a.bool(TYPEWRITER));
+        assert_eq!(
+            file_a.number(TYPEWRITER_POSITION),
+            50.0,
+            "an untouched 0.1 seed is no change"
+        );
+        assert!(!file_a.bool(AUTO_IMMERSIVE));
+        assert_eq!(file_a.get(UI_LOCALE), json!("ja"));
+        assert_eq!(
+            file_a.get(AGENT_MAX_MODEL_ROUNDS),
+            Value::Null,
+            "no cap stays no cap"
+        );
+        let keys = file_a.key_bindings();
+        assert_eq!(keys["goBack"], "alt-secondary-b");
+        assert!(
+            !keys.contains_key("newEntity"),
+            "⌘, opens the settings here: the default stays"
+        );
+        assert_eq!(keys.len(), 1);
+        assert!(!has_pending_synced_preferences(&file_a));
+
+        let bag = server.preferences_for(email);
+        assert_eq!(old_entries(&bag), before, "every 0.1 entry byte for byte");
+        assert_eq!(bag[THEME].value, json!("dark"));
+        assert_eq!(bag[THEME].changed_at, at);
+        assert_eq!(bag[FONT_SIZE].value, json!(22.0));
+        assert_eq!(bag[PARAGRAPH_SPACING].value, json!(2.5));
+        assert_eq!(bag[AGENT_MAX_MODEL_ROUNDS].value, Value::Null);
+        assert_eq!(
+            bag[KEY_BINDINGS].value,
+            json!({"goBack": "alt-secondary-b"})
+        );
+
+        // Device B finds them under this client's names.
+        let mut file_b = SettingsFile::in_memory();
+        sync_preferences_blocking(&svc_b, &mut file_b).expect("sync b");
+        assert_eq!(file_b.get(THEME), json!("dark"));
+        assert_eq!(file_b.number(FONT_SIZE), 22.0);
+        assert_eq!(file_b.get(AGENT_MAX_MODEL_ROUNDS), Value::Null);
+        assert_eq!(file_b.key_bindings()["goBack"], "alt-secondary-b");
+
+        // Taken once: the 0.1 client changing its theme later is not taken,
+        // and its entry is still not touched.
+        svc_old
+            .client()
+            .put_preferences(
+                &origin,
+                &token,
+                &[write(
+                    "themeMode",
+                    json!("light"),
+                    "2026-11-20T09:00:00.000Z",
+                )],
+            )
+            .expect("a later 0.1 change");
+        let later = old_entries(&server.preferences_for(email));
+        sync_preferences_blocking(&svc_a, &mut file_a).expect("sync a again");
+        assert_eq!(file_a.get(THEME), json!("dark"));
+        assert_eq!(old_entries(&server.preferences_for(email)), later);
+    }
+
     #[test]
     fn sync_status_hover_copy_and_action_labels_cover_all_states() {
         use dr_i18n::Locale;
@@ -1171,5 +1852,526 @@ mod tests {
                 assert!(!sync_action_label(action, locale).is_empty());
             }
         }
+    }
+
+    #[gpui::test]
+    fn changing_account_scoped_setting_in_settings_schedules_preference_sync_without_device_noise(
+        cx: &mut TestAppContext,
+    ) {
+        use dr_shell::settings::registry::{
+            AGENT_MODEL, AGENT_PROVIDER, CRASH_REPORTS, FONT_SIZE, REDUCE_MOTION, TEXT_SIZE, THEME,
+        };
+        use serde_json::Value;
+
+        cx.executor().allow_parking();
+        let server = FakeAuthServer::start();
+        server.set_require_signup_verification(false);
+        let tmp = TempDir::new().expect("tempdir");
+        let svc = Arc::new(
+            AccountService::new(
+                server.config(),
+                tmp.path(),
+                "cc.drifting.next.dev",
+                Arc::new(SecretStore::in_memory()),
+            )
+            .expect("hosted service"),
+        );
+        svc.sign_up_email("Author", "live-prefs@example.test", "prefs-password-123")
+            .expect("sign up");
+        let signed_in_state = svc.state();
+
+        cx.update(|cx| {
+            let _ = dr_ui::fonts::register(cx);
+            dr_shell::init(
+                shell_info(),
+                Services::default(),
+                SettingsFile::in_memory(),
+                cx,
+            );
+            init(Service::with_service(svc.clone()), cx);
+            apply_account_state(signed_in_state, cx);
+        });
+
+        // Wait for the initial sign-in preference sync round to settle.
+        cx.run_until_parked();
+        let baseline_scheduled =
+            cx.update(|cx| cx.global::<Service>().preference_sync_scheduled_count());
+
+        // Device-scoped, BYOK, layout, and device-memory mutations must NOT
+        // schedule account preference sync.
+        cx.update(|cx| {
+            Settings::update(cx, |f| f.set(TEXT_SIZE, Value::from("large"), None).ok());
+            Settings::update(cx, |f| f.set(REDUCE_MOTION, Value::from(true), None).ok());
+            Settings::update(cx, |f| f.set(CRASH_REPORTS, Value::from(false), None).ok());
+            Settings::update(cx, |f| {
+                f.set(AGENT_PROVIDER, Value::from("anthropic"), None).ok()
+            });
+            Settings::update(cx, |f| {
+                f.set(AGENT_MODEL, Value::from("claude-sonnet"), None).ok()
+            });
+            Settings::set_device_memory(cx, "shelf.cover_style", Some(Value::from("topo")));
+        });
+        assert_eq!(
+            cx.update(|cx| cx.global::<Service>().preference_sync_scheduled_count()),
+            baseline_scheduled,
+            "device-only and BYOK settings must not trigger schedule_preference_sync"
+        );
+
+        // Editing account-scoped settings schedules debounced preference sync
+        // immediately and uploads them after the 1s debounce window.
+        cx.update(|cx| {
+            Settings::update(cx, |f| f.set(THEME, Value::from("dark"), None).ok());
+            Settings::update(cx, |f| f.set(FONT_SIZE, Value::from(20.0), None).ok());
+            Settings::update(cx, |f| f.set_key_binding("goBack", Some("cmd-alt-b")));
+        });
+        assert_eq!(
+            cx.update(|cx| cx.global::<Service>().preference_sync_scheduled_count()),
+            baseline_scheduled + 3,
+            "each account-scoped setting change schedules debounced preference sync"
+        );
+
+        cx.executor()
+            .advance_clock(PREFERENCE_SYNC_DEBOUNCE + Duration::from_millis(200));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            cx.run_until_parked();
+            let prefs = server.preferences_for("live-prefs@example.test");
+            if prefs.contains_key(THEME)
+                && prefs.contains_key(FONT_SIZE)
+                && prefs.contains_key(dr_shell::settings::store::KEY_BINDINGS)
+            {
+                assert_eq!(prefs[THEME].value, Value::from("dark"));
+                assert_eq!(prefs[FONT_SIZE].value, Value::from(20.0));
+                assert_eq!(
+                    prefs[dr_shell::settings::store::KEY_BINDINGS].value["goBack"],
+                    Value::from("cmd-alt-b")
+                );
+                assert!(!prefs.contains_key(TEXT_SIZE));
+                assert!(!prefs.contains_key(AGENT_PROVIDER));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for debounced preference sync upload"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// M35: a sign-in whose library swap fails leaves the account bar and
+    /// Settings › Account on the library that is open, with a toast; the
+    /// session inside stays the new account. A later swap to that account's
+    /// library (the sync supervisor's retry) brings the bar along without
+    /// starting another preference sync.
+    #[gpui::test]
+    fn a_failed_library_swap_keeps_the_account_bar_on_the_open_library(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        cx.executor().allow_parking();
+        let server = FakeAuthServer::start();
+        server.set_require_signup_verification(false);
+        let tmp = TempDir::new().expect("tempdir");
+        let svc = Arc::new(
+            AccountService::new(
+                server.config(),
+                tmp.path(),
+                "cc.drifting.next.dev",
+                Arc::new(SecretStore::in_memory()),
+            )
+            .expect("hosted service"),
+        );
+        svc.sign_up_email("Alice", "alice-swap@example.test", "correct-horse-alice")
+            .expect("sign up");
+        let local_dir = svc.sign_out().expect("back to local").active_library_dir;
+        let local = dr_workspace::Workspace::open_dir(&local_dir, "0.2.0-dev").unwrap();
+
+        // Every library release is refused until the test lets it through.
+        let refuse = Rc::new(Cell::new(true));
+        cx.update(|cx| {
+            let _ = dr_ui::init(cx);
+            dr_shell::init(
+                shell_info(),
+                Services {
+                    library: Some(local),
+                    ..Services::default()
+                },
+                SettingsFile::in_memory(),
+                cx,
+            );
+            let refuse = refuse.clone();
+            dr_shell::release::before_release(cx, move |_| {
+                let refused = refuse.get();
+                Box::pin(async move {
+                    if refused {
+                        Err("simulated release failure".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                })
+            });
+            init(Service::with_service(svc.clone()), cx);
+        });
+        cx.run_until_parked();
+        let workspace = cx.add_window(dr_shell::Workspace::new);
+        let settings = cx.add_window(AccountSettingsView::new);
+        cx.run_until_parked();
+
+        let open_root = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<Services>()
+                    .library
+                    .as_ref()
+                    .map(|ws| ws.library().paths().root.clone())
+            })
+        };
+        let wait_until = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut App) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if cx.update(done) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {what}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+
+        // Sign in: the session is Alice's and her library is wanted, but the
+        // swap is refused.
+        let alice = svc
+            .sign_in_email("alice-swap@example.test", "correct-horse-alice")
+            .expect("sign in");
+        let alice_dir = alice.active_library_dir.clone();
+        let alice_id = alice.user.as_ref().expect("user").id.clone();
+        let alice_token = svc.current_token().expect("token");
+        assert_ne!(alice_dir, local_dir);
+        cx.update(|cx| {
+            apply_account_state(alice, cx);
+            assert_eq!(
+                dr_shell::account::display_name(cx),
+                t(cx, keys::common::LOCAL),
+                "the bar waits for the swap"
+            );
+        });
+        let failed = cx.update(|cx| t(cx, keys::settings::hosted::LIBRARY_SWITCH_FAILED));
+        wait_until(cx, "the failed swap's toast", &|cx| {
+            workspace
+                .read_with(cx, |ws, _| ws.toast.as_ref().map(|t| t.text.clone()))
+                .ok()
+                .flatten()
+                .is_some()
+        });
+        assert_eq!(
+            workspace
+                .read_with(cx, |ws, _| ws.toast.as_ref().map(|t| t.text.clone()))
+                .unwrap(),
+            Some(failed)
+        );
+        assert_eq!(open_root(cx), Some(local_dir.clone()));
+        cx.update(|cx| {
+            assert_eq!(
+                dr_shell::account::display_name(cx),
+                t(cx, keys::common::LOCAL)
+            );
+            assert_eq!(
+                dr_shell::account::menu_aria_label(cx),
+                t(cx, keys::user_menu::LOCAL_MENU)
+            );
+            let (shown, avatar, _) = shown_account_state(cx);
+            assert_eq!(shown.status, SessionStatus::SignedOut);
+            assert!(shown.user.is_none() && avatar.is_none());
+            // The session inside is untouched: still Alice's.
+            let state = &cx.global::<Service>().state;
+            assert_eq!(state.status, SessionStatus::Connected);
+            assert_eq!(state.active_library_dir, alice_dir);
+        });
+        settings
+            .update(cx, |view, _, _| {
+                assert_eq!(view.last_synced_user_id(), None)
+            })
+            .unwrap();
+        assert_eq!(svc.current_token().as_deref(), Some(alice_token.as_str()));
+        assert_eq!(
+            dr_account::LibraryRegistry::load_or_init(tmp.path())
+                .unwrap()
+                .active_library_dir(tmp.path()),
+            alice_dir
+        );
+
+        // The supervisor's retry: a plain library replace to Alice's library,
+        // not through `apply_account_state`. Forget the sign-in's sync round
+        // first, so a new one would show.
+        cx.update(|cx| cx.global_mut::<Service>().preference_sync_task = None);
+        refuse.set(false);
+        let retry_dir = alice_dir.clone();
+        cx.update(|cx| {
+            dr_shell::library::replace(
+                cx,
+                move |_, options| {
+                    dr_store::Library::open(&retry_dir, options).map_err(|e| e.to_string())
+                },
+                |res, _| res.expect("the retried swap"),
+            );
+        });
+        wait_until(cx, "the retried swap", &|cx| {
+            dr_shell::account::display_name(cx).as_ref() == "Alice"
+        });
+        assert_eq!(open_root(cx), Some(alice_dir.clone()));
+        cx.update(|cx| {
+            assert_eq!(
+                dr_shell::account::menu_aria_label(cx),
+                t(cx, keys::user_menu::ACCOUNT_MENU)
+            );
+            let svc = cx.global::<Service>();
+            assert!(svc.held.is_none(), "the bar no longer waits");
+            assert_eq!(shown_account_state(cx).0, svc.state);
+            assert!(
+                svc.preference_sync_task.is_none(),
+                "the bar catching up starts no preference sync"
+            );
+        });
+        settings
+            .update(cx, |view, _, _| {
+                assert_eq!(view.last_synced_user_id(), Some(alice_id.as_str()))
+            })
+            .unwrap();
+
+        cx.update(|cx| {
+            if let Some(lib) = cx.global::<Services>().library.as_ref() {
+                lib.close();
+            }
+        });
+    }
+
+    /// M35: with no library swap pending, the account bar shows `state` as
+    /// it is, even one written straight into the `Service` (as a test of
+    /// `dr-view-transfer` does) rather than through `apply_account_state`.
+    #[gpui::test]
+    fn with_no_swap_pending_the_bar_shows_state_as_written(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let server = FakeAuthServer::start();
+        server.set_require_signup_verification(false);
+        let tmp = TempDir::new().expect("tempdir");
+        let svc = Arc::new(
+            AccountService::new(
+                server.config(),
+                tmp.path(),
+                "cc.drifting.next.dev",
+                Arc::new(SecretStore::in_memory()),
+            )
+            .expect("hosted service"),
+        );
+        svc.sign_up_email("Cleo", "cleo-direct@example.test", "correct-horse-cleo")
+            .expect("sign up");
+        cx.update(|cx| {
+            let _ = dr_ui::fonts::register(cx);
+            dr_shell::init(
+                shell_info(),
+                Services::default(),
+                SettingsFile::in_memory(),
+                cx,
+            );
+            init(Service::with_service(svc.clone()), cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(cx.global::<Service>().held.is_none());
+            assert_eq!(dr_shell::account::display_name(cx).as_ref(), "Cleo");
+        });
+
+        let renamed = svc.update_profile(Some("Cleo Writes"), None).unwrap();
+        cx.update(|cx| {
+            cx.update_global::<Service, _>(|svc, _| svc.state = renamed.clone());
+            assert_eq!(shown_account_state(cx).0, renamed);
+            assert_eq!(dr_shell::account::display_name(cx).as_ref(), "Cleo Writes");
+            assert_eq!(
+                dr_shell::account::author_name(cx).as_deref(),
+                Some("Cleo Writes")
+            );
+        });
+    }
+
+    /// M35: a second account state arriving while a sign-in's swap is still
+    /// releasing the library leaves the bar waiting, raises no toast of its
+    /// own, and the bar follows whatever the held release ends in.
+    #[gpui::test]
+    fn a_second_state_during_a_held_swap_waits_for_it_to_succeed(cx: &mut TestAppContext) {
+        second_state_during_a_held_swap(cx, Ok(()));
+    }
+
+    #[gpui::test]
+    fn a_second_state_during_a_held_swap_waits_for_it_to_fail(cx: &mut TestAppContext) {
+        second_state_during_a_held_swap(cx, Err("simulated release failure".into()));
+    }
+
+    fn second_state_during_a_held_swap(cx: &mut TestAppContext, release: Result<(), String>) {
+        use std::cell::RefCell;
+        use std::task::{Poll, Waker};
+
+        type Gate = Rc<RefCell<(Option<Result<(), String>>, Option<Waker>)>>;
+
+        cx.executor().allow_parking();
+        let server = FakeAuthServer::start();
+        server.set_require_signup_verification(false);
+        let tmp = TempDir::new().expect("tempdir");
+        let svc = Arc::new(
+            AccountService::new(
+                server.config(),
+                tmp.path(),
+                "cc.drifting.next.dev",
+                Arc::new(SecretStore::in_memory()),
+            )
+            .expect("hosted service"),
+        );
+        svc.sign_up_email("Bea", "bea-held@example.test", "correct-horse-bea")
+            .expect("sign up");
+        let local_dir = svc.sign_out().expect("back to local").active_library_dir;
+        let local = dr_workspace::Workspace::open_dir(&local_dir, "0.2.0-dev").unwrap();
+
+        // Every library release waits until the test opens the gate with
+        // its result.
+        let gate: Gate = Rc::default();
+        cx.update(|cx| {
+            let _ = dr_ui::init(cx);
+            dr_shell::init(
+                shell_info(),
+                Services {
+                    library: Some(local),
+                    ..Services::default()
+                },
+                SettingsFile::in_memory(),
+                cx,
+            );
+            let gate = gate.clone();
+            dr_shell::release::before_release(cx, move |_| {
+                let gate = gate.clone();
+                Box::pin(std::future::poll_fn(move |task| {
+                    let mut gate = gate.borrow_mut();
+                    match gate.0.clone() {
+                        Some(result) => Poll::Ready(result),
+                        None => {
+                            gate.1 = Some(task.waker().clone());
+                            Poll::Pending
+                        }
+                    }
+                }))
+            });
+            init(Service::with_service(svc.clone()), cx);
+        });
+        cx.run_until_parked();
+        let workspace = cx.add_window(dr_shell::Workspace::new);
+        cx.run_until_parked();
+
+        // Every toast the workspace raises, in order.
+        let toasts: Rc<RefCell<Vec<SharedString>>> = Rc::default();
+        let entity = cx.update(|cx| workspace.entity(cx).unwrap());
+        cx.update(|cx| {
+            let toasts = toasts.clone();
+            let mut last = None;
+            cx.observe(&entity, move |ws, cx| {
+                let now = ws.read(cx).toast.clone();
+                if let Some(toast) = now.filter(|t| t.shown)
+                    && last.as_ref() != Some(&toast)
+                {
+                    toasts.borrow_mut().push(toast.text.clone());
+                    last = Some(toast);
+                }
+            })
+            .detach();
+        });
+        let wait_until = |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut App) -> bool| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                cx.run_until_parked();
+                if cx.update(done) {
+                    return;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {what}"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        let open_root = |cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                cx.global::<Services>()
+                    .library
+                    .as_ref()
+                    .map(|ws| ws.library().paths().root.clone())
+            })
+        };
+
+        // The sign-in's swap starts and its release is held; then a second
+        // state of the same account arrives (a session refresh).
+        let bea = svc
+            .sign_in_email("bea-held@example.test", "correct-horse-bea")
+            .expect("sign in");
+        let bea_dir = bea.active_library_dir.clone();
+        cx.update(|cx| apply_account_state(bea, cx));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| dr_shell::release::is_releasing(cx)));
+        let again = svc.state();
+        cx.update(|cx| apply_account_state(again, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(
+                dr_shell::account::display_name(cx),
+                t(cx, keys::common::LOCAL),
+                "the bar waits for the held release"
+            );
+        });
+        assert!(
+            toasts.borrow().is_empty(),
+            "no toast while the release is held: {:?}",
+            toasts.borrow()
+        );
+
+        let failed = cx.update(|cx| t(cx, keys::settings::hosted::LIBRARY_SWITCH_FAILED));
+        let succeeds = release.is_ok();
+        {
+            let mut gate = gate.borrow_mut();
+            gate.0 = Some(release);
+            if let Some(waker) = gate.1.take() {
+                waker.wake();
+            }
+        }
+        if succeeds {
+            wait_until(cx, "the held swap", &|cx| {
+                dr_shell::account::display_name(cx).as_ref() == "Bea"
+            });
+            assert_eq!(open_root(cx), Some(bea_dir));
+            assert!(
+                toasts.borrow().is_empty(),
+                "no failure toast at any point: {:?}",
+                toasts.borrow()
+            );
+        } else {
+            wait_until(cx, "the held swap to fail", &|cx| {
+                !dr_shell::release::is_releasing(cx)
+            });
+            cx.run_until_parked();
+            assert_eq!(open_root(cx), Some(local_dir));
+            cx.update(|cx| {
+                assert_eq!(
+                    dr_shell::account::display_name(cx),
+                    t(cx, keys::common::LOCAL)
+                );
+            });
+            assert_eq!(
+                *toasts.borrow(),
+                vec![failed],
+                "one failure toast, the first swap's"
+            );
+        }
+
+        cx.update(|cx| {
+            if let Some(lib) = cx.global::<Services>().library.as_ref() {
+                lib.close();
+            }
+        });
     }
 }

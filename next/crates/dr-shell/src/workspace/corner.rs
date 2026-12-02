@@ -19,6 +19,9 @@
 //! - **一炷香** (`incense`): [`ToggleImmersiveWriting`]. In a split only the
 //!   right page has it, as in the 0.1 client.
 //!
+//! A page registered with [`crate::pages::add_page_without_corner_tools`]
+//! (the module workbench, CW) has none of them.
+//!
 //! The writing status and the trash go through F3's commands as the author,
 //! off the main thread; the lists change when F3's bus says the book did.
 
@@ -31,12 +34,13 @@ use dr_ui::{
     },
     glass::{self, Kind, Mode, Spec, Tone},
     sand::Icon,
+    style::DrStyled as _,
     tokens::glass as g,
 };
 use dr_workspace::Actor;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Styled, Window, div, px,
+    ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use super::Workspace;
@@ -55,6 +59,35 @@ pub const STATUSES: [(&str, Icon); 3] = [
     ("discarded", Icon::BrushBroken),
 ];
 
+/// How many open comments are anchored to `target` (for the corner badge).
+fn count_open_comments(book: &crate::book::Book, target: Option<&Target>) -> usize {
+    let Some(v3) = book.v3() else {
+        return 0;
+    };
+    match target {
+        Some(Target::Entry { id, .. }) => {
+            use crate::book::v3::OpenSpotKind as K;
+            v3.open_comments
+                .iter()
+                .filter(|c| match &c.spot {
+                    K::EntryTitle { entry }
+                    | K::ModuleHeader { entry, .. }
+                    | K::Field { entry, .. }
+                    | K::KvRow { entry, .. }
+                    | K::PlotCell { entry, .. }
+                    | K::Patch { entry, .. }
+                    | K::Media { entry, .. }
+                    | K::Embed { entry, .. } => entry == id.as_str(),
+                    K::Asset { .. } => false,
+                })
+                .count()
+        }
+        Some(Target::Material(id)) => v3.any_asset_comments(id.as_str()).len(),
+        Some(t) if t.is_book() => v3.open_comments.len(),
+        _ => 0,
+    }
+}
+
 /// The corner of the page showing `target`; `trailing`: the right page of a
 /// split, or the only one.
 pub fn corner(
@@ -70,6 +103,10 @@ pub fn corner(
     // A filled panel covers the paper: the corner would stand on the
     // filled panel's own foot (the left column's 进模板结构 and 新建模板).
     if w.immersive || w.fill_covers_paper() {
+        return div().into_any_element();
+    }
+    // A page that has none (the module workbench, CW).
+    if target.is_some_and(|t| pages::without_corner_tools(t, cx)) {
         return div().into_any_element();
     }
     let key = target.map_or_else(|| "home".to_owned(), Target::key);
@@ -131,11 +168,86 @@ pub fn corner(
             .into_any_element(),
         );
     }
-    // Every prose or entry page has a ⋯ menu (`page_actions`). Manuscript
-    // export lives in the workspace avatar menu (`account.rs`).
+    // Every prose, entry, or flattened book page has page toggles and a ⋯ menu.
     let doc_page = target.and_then(crate::book::doc_of).is_some()
-        || matches!(target, Some(Target::Entry { .. }));
+        || matches!(target, Some(Target::Entry { .. }))
+        || target.is_some_and(Target::is_book);
     if doc_page {
+        let links_on =
+            crate::Settings::read(cx).bool(crate::settings::registry::ENTITY_LINK_INTERACTIVE);
+        tools.push(
+            IconButton::new(
+                gpui::ElementId::Name(format!("corner-entity-links-{key}").into()),
+                Icon::KnotLinks,
+            )
+            .in_tray()
+            .selected(links_on)
+            .label(t(cx, keys::shell_ui::TOGGLE_ENTITY_LINKS))
+            .on_click(move |_, _, cx| {
+                let next = !crate::Settings::read(cx)
+                    .bool(crate::settings::registry::ENTITY_LINK_INTERACTIVE);
+                crate::Settings::update(cx, |file| {
+                    let _ = file.set(
+                        crate::settings::registry::ENTITY_LINK_INTERACTIVE,
+                        next.into(),
+                        None,
+                    );
+                });
+            })
+            .into_any_element(),
+        );
+        let comments_on =
+            crate::Settings::read(cx).bool(crate::settings::registry::COMMENT_MARKS_VISIBLE);
+        let open_comments = count_open_comments(&w.book, target);
+        let comment_btn = div()
+            .relative()
+            .child(
+                IconButton::new(
+                    gpui::ElementId::Name(format!("corner-comments-{key}").into()),
+                    Icon::Comment,
+                )
+                .in_tray()
+                .selected(comments_on)
+                .label(t(cx, keys::shell_ui::TOGGLE_COMMENT_MARKS))
+                .on_click(move |_, _, cx| {
+                    let next = !crate::Settings::read(cx)
+                        .bool(crate::settings::registry::COMMENT_MARKS_VISIBLE);
+                    crate::Settings::update(cx, |file| {
+                        let _ = file.set(
+                            crate::settings::registry::COMMENT_MARKS_VISIBLE,
+                            next.into(),
+                            None,
+                        );
+                    });
+                }),
+            )
+            .when(open_comments > 0, |el| {
+                let text = if open_comments > 99 {
+                    "99+".to_owned()
+                } else {
+                    open_comments.to_string()
+                };
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(-2.0))
+                        .right(px(-2.0))
+                        .min_w(px(14.0))
+                        .h(px(14.0))
+                        .px(px(3.0))
+                        .rounded_full()
+                        .bg(p.accent.solid())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .font_role(dr_ui::fonts::Role::Index)
+                        .type_px(9.0, 9.0)
+                        .text_color(p.page.solid())
+                        .child(text),
+                )
+            });
+        tools.push(comment_btn.into_any_element());
+
         let opener = ws.clone();
         let page = key.clone();
         tools.push(
@@ -172,20 +284,26 @@ pub fn corner(
             Kind::Surface,
             Mode::default(),
             false,
+            // Round with nothing round its corners, as a floating button:
+            // the corner may stand on the desk or on the paper (UP).
             Spec::new(Tone::Clear, (g::PILL_HEIGHT + 2.0 * g::TRAY_PADDING) / 2.0)
                 .origin(glass::SAMPLE_ORIGINS[0])
                 .rim(12.0)
-                .filled(p.page),
+                .ground(glass::Ground::Uneven),
             window,
             cx,
         )
-        .flex()
-        .flex_row()
-        .gap(px(2.0))
-        .p(px(g::TRAY_PADDING))
         .rounded_full()
         .bg(p.page.solid())
-        .children(tools)
+        .child(glass::surface(
+            glass::Ground::flat(p.page),
+            div()
+                .flex()
+                .flex_row()
+                .gap(px(2.0))
+                .p(px(g::TRAY_PADDING))
+                .children(tools),
+        ))
     });
 
     let timeline = (trailing && pages::has_bottom_panel_for(BottomPane::Timeline, &w.book, cx))
@@ -333,8 +451,12 @@ impl Workspace {
         let strings = crate::Strings::get(cx);
         let (locale, platform) = (strings.locale(), strings.platform());
         let (lib, book) = (self.library.clone(), self.book_id.clone());
+        let preferred_font = crate::settings::fonts::resolved_prose_family(cx);
         let dialog = cx.new(|cx| {
-            dr_view_export::ExportDialog::new(lib, book, request, locale, platform, window, cx)
+            let mut d =
+                dr_view_export::ExportDialog::new(lib, book, request, locale, platform, window, cx);
+            d.set_preferred_font(preferred_font);
+            d
         });
         cx.subscribe_in(&dialog, window, |ws, _, event, window, cx| {
             if *event == dr_view_export::ExportEvent::Close {

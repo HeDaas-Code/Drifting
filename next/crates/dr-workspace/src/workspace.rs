@@ -97,6 +97,14 @@ pub fn library_options(app_version: &str) -> LibraryOptions {
                 }
             })?;
         }
+        if let Ok(DocId::Module(module)) = DocId::parse(id) {
+            dr_doc::custom_module::validate_import(&module, doc, bytes).map_err(|e| {
+                StoreError::Invalid {
+                    what: "module import",
+                    value: e.to_string(),
+                }
+            })?;
+        }
         Ok(())
     }));
     o
@@ -133,7 +141,14 @@ pub(crate) struct BookSlot {
     pub book: BookId,
     pub handle: DocHandle,
     pub reader_v3: dr_doc::v3::BookReaderV3,
-    pub link_names: std::sync::Mutex<(u64, Option<crate::autolink::SlotLinkCache>)>,
+    pub link_names: Arc<Mutex<Option<crate::autolink::SlotLinkCache>>>,
+    /// Each entry's own 「自动链接」, liveness, title, and aliases after the
+    /// last commit that could change one (`BookViewV3::auto_link_tracks`):
+    /// tracks switches turned on and newly created/restored/renamed/aliased
+    /// auto-linked entries ([`crate::autolink::backfill`]).
+    #[allow(clippy::type_complexity)]
+    pub switches:
+        std::sync::Mutex<BTreeMap<dr_model::id::EntryId, (bool, bool, String, Vec<String>)>>,
 }
 
 impl BookSlot {
@@ -214,6 +229,9 @@ pub(crate) struct Inner {
     /// ([`Inner::template_flip`]).
     /// The author's `editor.auto_entity_links` (`crate::autolink`).
     auto_links: std::sync::atomic::AtomicBool,
+    /// Linking what is written when a switch goes on
+    /// ([`crate::autolink::backfill`]).
+    pub(crate) backfill: Arc<crate::autolink::backfill::Backfill>,
     active_book: Mutex<Option<BookId>>,
     sync_controller: Mutex<Option<Arc<dyn SyncController>>>,
     /// Saves template working copies over their templates after each write
@@ -291,10 +309,12 @@ impl Workspace {
             library_gate: Arc::default(),
             subscription: Mutex::new(None),
             auto_links: std::sync::atomic::AtomicBool::new(true),
+            backfill: Arc::default(),
             active_book: Mutex::new(None),
             sync_controller: Mutex::new(None),
             saver: Arc::default(),
         });
+        inner.backfill.attach(Arc::downgrade(&inner));
         subscribe(&inner);
         Ok(Self { inner })
     }
@@ -320,10 +340,24 @@ impl Workspace {
     }
 
     /// The shell passes the author's setting on whenever it changes.
+    /// Turned on, what was written while it was off gets its links: every
+    /// book open now and every other one when it next opens
+    /// ([`crate::autolink::backfill`]).
     pub fn set_auto_links(&self, on: bool) {
-        self.inner
+        let was = self
+            .inner
             .auto_links
-            .store(on, std::sync::atomic::Ordering::Relaxed);
+            .swap(on, std::sync::atomic::Ordering::Relaxed);
+        if on && !was {
+            self.inner.backfill.request_every_book();
+        }
+    }
+
+    /// Wait until the links a switch turned on asked for are written
+    /// ([`crate::autolink::backfill`]), at most `timeout`; whether they are.
+    /// For tests and measurements: the app never waits for them.
+    pub fn wait_for_link_backfill(&self, timeout: std::time::Duration) -> bool {
+        self.inner.backfill.wait_idle(timeout)
     }
 
     pub fn library(&self) -> &Library {
@@ -361,6 +395,11 @@ impl Workspace {
     /// Close every open document and wait for their holders (the library
     /// stays open; close it with `Library::close`).
     pub fn close(&self) {
+        // Linking what is written stops at its next document; what is left
+        // waits for each book's next opening.
+        self.inner
+            .backfill
+            .pause(std::time::Duration::from_secs(5), true);
         // A working copy's last writes go over its template first.
         if let Err(e) = self.flush_working_copies() {
             log::warn!("saving working copies before closing: {e}");
@@ -416,6 +455,11 @@ impl Workspace {
     pub fn before_quit(&self) -> QuitReport {
         let started = std::time::Instant::now();
         let mut report = QuitReport::default();
+        // Linking what is written stops at its next document and carries on
+        // when the book next opens.
+        self.inner
+            .backfill
+            .pause(std::time::Duration::from_secs(2), false);
         if let Err(e) = self.flush_working_copies() {
             log::warn!("saving working copies before quitting: {e}");
         }
@@ -919,7 +963,7 @@ impl Workspace {
                 }
                 false
             }
-            DocId::Conversation(_) | DocId::ProjectTemplate(_) => false,
+            DocId::Conversation(_) | DocId::ProjectTemplate(_) | DocId::Module(_) => false,
             other => {
                 let removed = {
                     let mut prose = lock(&self.inner.prose);
@@ -959,7 +1003,7 @@ impl Workspace {
                     let _ = repair_book(&slot);
                 }
             }
-            DocId::Conversation(_) | DocId::ProjectTemplate(_) => {}
+            DocId::Conversation(_) | DocId::ProjectTemplate(_) | DocId::Module(_) => {}
             other => {
                 let slot = lock(&self.inner.prose)
                     .map
@@ -1236,12 +1280,24 @@ impl Workspace {
         if let DocId::Book(book) = &doc {
             validate_book_header(book, &bytes)?;
         }
+        // Remote trash/template/restore changes share the same commit
+        // boundary as book commands and Markdown body imports.
+        let gated_book = match &doc {
+            DocId::Book(book)
+            | DocId::Stats(book)
+            | DocId::Checkpoints(book)
+            | DocId::Layout(book) => Some(book.clone()),
+            _ => None,
+        };
+        let gate = gated_book.as_ref().map(|book| self.book_gate(book));
+        let _lease = gate.as_ref().map(|gate| gate.enter());
         if let Some((kind, book)) = kind_book {
-            let book_opt = if matches!(doc, DocId::ProjectTemplate(_)) || book.is_empty() {
-                None
-            } else {
-                Some(book)
-            };
+            let book_opt =
+                if matches!(doc, DocId::ProjectTemplate(_) | DocId::Module(_)) || book.is_empty() {
+                    None
+                } else {
+                    Some(book)
+                };
             self.inner.lib.register(doc_id, kind, book_opt)?;
         }
         // dr-store's own import path: it records what the server has for a
@@ -1290,6 +1346,25 @@ impl Workspace {
                 let res = handle.import(bytes, origin);
                 handle.close();
                 res?;
+            }
+            DocId::Module(id) => {
+                let genesis = dr_doc::custom_module::genesis(id);
+                let handle = self.inner.lib.open_doc(
+                    doc_id,
+                    OpenDoc::CreateIfMissing {
+                        kind: crate::commands::v3::custom_module::DOC_KIND,
+                        book_id: None,
+                        genesis: &move |d| {
+                            d.import(&genesis).expect("module genesis");
+                        },
+                    },
+                )?;
+                let res = handle.import(bytes, origin);
+                handle.close();
+                res?;
+                // A module of mine changed on another device: the open
+                // books using it take the new one (`custom-modules.md` §7).
+                crate::commands::v3::custom_module::sync_open_books(self, id);
             }
             _ => {
                 let slot = self.prose_slot(&doc)?;
@@ -1386,6 +1461,52 @@ impl Workspace {
         Ok((purged, assets.len()))
     }
 
+    /// Close this workspace's slots of the prose documents `docs`, about to
+    /// be deleted for good (`entry.purge`). Readers finishing a query may
+    /// hold one for a moment; one still held after that (an editor has it)
+    /// refuses the whole call before any slot is closed (`Conflict`).
+    pub(crate) fn release_prose_docs(&self, docs: &[DocId]) -> Result<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            let busy = {
+                let p = lock(&self.inner.prose);
+                docs.iter()
+                    .any(|d| p.map.get(d).is_some_and(|(_, s)| Arc::strong_count(s) > 1))
+            };
+            if !busy {
+                break;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(WsError::Conflict(
+                    "the entry is open in an editor; close it first".into(),
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let slots: Vec<Arc<ProseSlot>> = {
+            let mut p = lock(&self.inner.prose);
+            docs.iter()
+                .filter_map(|d| p.map.remove(d).map(|(_, s)| s))
+                .collect()
+        };
+        for s in slots {
+            unwrap_slot(s, deadline, |s| s.handle)?.close();
+        }
+        Ok(())
+    }
+
+    /// Runs `f` holding `book`'s write lease, the one every `Write, Book`
+    /// command and book metadata sync import hold: such writers wait until `f`
+    /// returns, and a command `f` runs itself takes it again (the lease is
+    /// re-entrant on this thread). For a writer outside the command layer
+    /// (the Markdown folder's prose commit) whose checks of the book must
+    /// still hold when it commits.
+    pub fn with_book_lease<R>(&self, book: &BookId, f: impl FnOnce() -> R) -> R {
+        let gate = self.book_gate(book);
+        let _lease = gate.enter();
+        f()
+    }
+
     pub(crate) fn book_gate(&self, book: &BookId) -> Arc<Gate> {
         lock(&self.inner.gates)
             .entry(book.clone())
@@ -1395,6 +1516,11 @@ impl Workspace {
 
     pub(crate) fn book_slot(&self, book: &BookId) -> Result<Arc<BookSlot>> {
         self.book_slot_with(book, false)
+    }
+
+    /// Every book open in this workspace now.
+    pub(crate) fn open_book_slots(&self) -> Vec<Arc<BookSlot>> {
+        lock(&self.inner.books).values().cloned().collect()
     }
 
     pub(crate) fn flush_book_prose_indices(&self, book: &BookId) -> Result<()> {
@@ -1524,19 +1650,48 @@ impl Workspace {
         let reader_v3 = handle
             .doc()
             .with_doc(|d| dr_doc::v3::BookReaderV3::from_loro(book.clone(), d))?;
+        let switches = reader_v3.view().auto_link_tracks();
         let slot = Arc::new(BookSlot {
             book: book.clone(),
             handle,
             reader_v3,
-            link_names: std::sync::Mutex::new((0, None)),
+            link_names: Arc::new(Mutex::new(None)),
+            switches: std::sync::Mutex::new(switches),
         });
         // dr-doc's deterministic background repair, once per open.
         repair_book(&slot)?;
+        // Copies of my modules that changed since the book was last open
+        // take the new ones (`custom-modules.md` §7 丙); a failure leaves
+        // the copies as they are and the book opens.
+        if let Err(e) = crate::commands::v3::custom_module::sync_slot_copies(self, &slot, None) {
+            log::warn!("book {book}: copies of my modules not brought up to date: {e}");
+        }
         let slot = lock(&self.inner.books)
             .entry(book.clone())
             .or_insert(slot)
             .clone();
+        // Links a switch turned on asked for and this device did not finish.
+        if crate::autolink::backfill::has_row(self, book) {
+            self.inner
+                .backfill
+                .request(book.clone(), crate::autolink::backfill::Want::default());
+        }
         Ok(slot)
+    }
+
+    /// `book`'s slot if it is open, without opening it.
+    pub(crate) fn open_book_slot(&self, book: &BookId) -> Option<Arc<BookSlot>> {
+        lock(&self.inner.books).get(book).cloned()
+    }
+
+    /// The prose documents an editing session holds now.
+    pub(crate) fn prose_in_use(&self) -> std::collections::HashSet<DocId> {
+        lock(&self.inner.prose)
+            .map
+            .iter()
+            .filter(|(_, (_, s))| Arc::strong_count(s) > 1)
+            .map(|(d, _)| d.clone())
+            .collect()
     }
 
     /// Every automatic-link name of `book`, cached on its open slot until the
@@ -1902,6 +2057,62 @@ fn removed_by(slot: &BookSlot, changes: &[EntityChange]) -> Vec<RemovedEntity> {
 }
 
 impl Inner {
+    /// After a commit of `slot`'s book that can change an entry's
+    /// 「自动链接」 (on the holder thread, right after it): the switches it
+    /// turned on, of entries that were there and stay out of Recently
+    /// Deleted, ask for their names to be linked in what is written, unless
+    /// the commit came by sync or the author's setting is off
+    /// ([`crate::autolink::backfill`]).
+    fn follow_switches(&self, slot: &BookSlot, origin: &dr_store::Origin) {
+        let now = slot.reader_v3.view().auto_link_tracks();
+        let (turned_on, name_updated): (Vec<dr_model::id::EntryId>, Vec<dr_model::id::EntryId>) = {
+            let mut before = lock(&slot.switches);
+            let mut turned_on = Vec::new();
+            let mut name_updated = Vec::new();
+            for (id, (on, live, title, aliases)) in &now {
+                if !*on || !*live {
+                    continue;
+                }
+                match before.get(id) {
+                    Some((was_on, _, _, _)) if !*was_on => {
+                        turned_on.push(id.clone());
+                    }
+                    Some((_, was_live, was_title, was_aliases)) => {
+                        if !*was_live
+                            || was_title != title
+                            || aliases.iter().any(|a| !was_aliases.contains(a))
+                        {
+                            name_updated.push(id.clone());
+                        }
+                    }
+                    None => {
+                        name_updated.push(id.clone());
+                    }
+                }
+            }
+            *before = now;
+            (turned_on, name_updated)
+        };
+        if (turned_on.is_empty() && name_updated.is_empty())
+            || *origin == dr_store::Origin::Sync
+            || !self.auto_links.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return;
+        }
+        if !turned_on.is_empty() {
+            self.backfill.request(
+                slot.book.clone(),
+                crate::autolink::backfill::Want::entries(turned_on),
+            );
+        }
+        if !name_updated.is_empty() {
+            self.backfill.request(
+                slot.book.clone(),
+                crate::autolink::backfill::Want::prose_entries(name_updated),
+            );
+        }
+    }
+
     fn on_store_event(&self, e: &StoreEvent) {
         match e {
             StoreEvent::Doc(ev) => {
@@ -1913,12 +2124,16 @@ impl Inner {
                         let slot = lock(&self.books).get(book).cloned();
                         if let Some(slot) = &slot {
                             let names_touched = events::touches_autolink_names(&ev.changes);
-                            let mut guard = lock(&slot.link_names);
+                            {
+                                let mut guard = lock(&slot.link_names);
+                                if names_touched {
+                                    *guard = None;
+                                } else if let Some((cached_at, _, _)) = guard.as_mut() {
+                                    *cached_at = ev.frontiers.clone();
+                                }
+                            }
                             if names_touched {
-                                guard.0 = guard.0.wrapping_add(1);
-                                guard.1 = None;
-                            } else if let Some((cached_at, _, _)) = &mut guard.1 {
-                                *cached_at = slot.handle.doc().oplog_frontiers();
+                                self.follow_switches(slot, &ev.origin);
                             }
                         }
                         let changes = slot.as_ref().map_or_else(
@@ -1984,8 +2199,8 @@ impl Inner {
                                 || !side_keys(&ev.changes, dr_doc::schema::side::TAB).is_empty(),
                         }),
                     ),
-                    // Conversation and project-template documents are never prose events.
-                    DocId::Conversation(_) | DocId::ProjectTemplate(_) => {}
+                    // Conversation, project-template and module documents are never prose events.
+                    DocId::Conversation(_) | DocId::ProjectTemplate(_) | DocId::Module(_) => {}
                     _ => {
                         let (ranges, embeds) = prose_ranges(&ev.changes);
                         let slot = lock(&self.prose).map.get(&doc).map(|(_, s)| s.clone());

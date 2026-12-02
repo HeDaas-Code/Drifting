@@ -19,7 +19,7 @@ GitHub 发布说明长度时，完整记录仍可从附件下载。相同源码�
 从 0.1.0-alpha.11 起，App 先试 `releases/latest/download/update.json`，拿不到（404）再读
 `latest.json`。`update.json` 只由新版（Rust 客户端 0.2）的 Release 提供，到时候装了
 alpha.11 及以后的 0.1 就会被交给新版。所以 **0.1 的 Release 永远不能带 `update.json`**；
-新版发布以后不再发 0.1。见 [m42-update.md](rust-rewrite/modules/m42-update.md)「旧版那头的交接」。
+新版发布以后不再发 0.1。见 [m42-update.md](rust-rewrite/modules/m42-update.md)「旧版那头的交接」；新版第一次发布（0.2.0）的顺序和要作者做的事见 [release-handover.md](rust-rewrite/release-handover.md)。
 
 ## 官方构建的内容
 
@@ -116,12 +116,20 @@ alpha.11 及以后的 0.1 就会被交给新版。所以 **0.1 的 Release 永�
 - Linux：在 Ubuntu 24.04 或兼容发行版上运行 AppImage，确认首次启动、写入、退出重开和
   Secret Service 密钥存储；再用 DEB 包安装一次。Linux 不能导入 HEIC、HEIF 或 AVIF。
 
+GitHub 的 0.1 Linux 预览与正式打包先下载 Tauri 的 `AppRun-x86_64`，核对 SHA-256 后才写入工具缓存。
+遇到错误响应会有限重试，预览构建继续执行 AppImage 的启动检查。
+[启动器发布资产](https://github.com/tauri-apps/binary-releases/releases/tag/apprun-old)
+
 ## 检查脚本
 
 `scripts/check-release.mjs`（`pnpm release:check`）核对：三处版本号一致且是 SemVer、
 tag 等于 `v<版本号>`、发布说明存在、README 截图（`docs/screenshots/manifest.json`）的文件都在、都在 README 里（不要求是这个版本截的）、打包仍生成更新签名产物、App 轮询的更新地址正确、
 构建脚本和过程宏不剥离、所有 GitHub Action 都钉在完整 commit SHA 上。
 `pnpm ci:contract:check` 核对 CI 与发布工作流的结构。
+GitHub CI 的 `client / checks` 使用 `pnpm security:dependencies` 拦截高危和严重的依赖问题。
+React Router 的修复下限由 `package.json` 声明，`cross-spawn` 7.x 和 `ws` 7.x、8.x
+受影响的传递依赖由 `pnpm-workspace.yaml` 的覆盖规则修复。更新锁文件后，用 `pnpm core:fixtures:generate`
+重新生成散文日志协议夹具及其源码指纹。
 
 最后一项对应 `src-tauri/Cargo.toml` 里的 `[profile.release.build-override] strip = "none"`。
 release 默认会剥离调试信息，而 Xcode 27 的工具链剥离后的过程宏 dylib 加载不了
@@ -149,8 +157,10 @@ Next 使用独立的 **Next Release** 工作流（`.github/workflows/release-nex
 Linux 任务产生 x86_64 AppImage 和 DEB。DEB 独立安装到
 `/opt/drifting-next-alpha`，命令是 `drifting-next-alpha`，不会占用旧客户端
 的可执行路径。当前运行库基线是 Ubuntu 24.04。AppImage 用校验 SHA-256 后的
-linuxdeploy 打包。两种包都要在临时 X11 会话里出现可见窗口后才能上传。
-Windows x64 任务产生 NSIS 安装包，检查独立身份、随包字体、窗口启动、关窗和卸载。
+linuxdeploy 打包。打包任务从 Actions 工件下载离线听写运行时后，为 `whisper-cli` 恢复执行权限。
+两种包都要在临时 X11 会话里出现可见窗口后才能上传。
+Windows x64 任务产生 NSIS 安装包，检查独立身份、随包字体、离线听写运行时、窗口启动、关窗和卸载。
+打包脚本与预览编译共用 `-InstallNsis`，在 runner 缺少 NSIS 时安装编译器并验证可用性。
 
 所有验证和平台打包任务成功后，工作流自动发布 **prerelease**。三个安装包、校验清单
 和完整提交记录 `COMMITS.txt` 会一起上传。发布说明保留按功能汇总、比较范围、源码提交和发布提交，

@@ -559,7 +559,11 @@ fn rewrite_inline_link(
         let mspec = tpl.module(mid)?;
         (mspec.kind == ModuleKind::Prose).then(|| mid.to_string())
     });
-    Some(TemplateEntityLink { entry: sym, module })
+    Some(TemplateEntityLink {
+        entry: sym,
+        module,
+        manual: link.manual,
+    })
 }
 
 fn slice_runs_with_links(
@@ -736,6 +740,7 @@ fn to_prose_runs_and_links(
                     module,
                     block: None,
                     end_block: None,
+                    manual: el.manual,
                 },
             ));
         }
@@ -831,6 +836,7 @@ pub fn write_prose_paragraphs(
                         module,
                         block: None,
                         end_block: None,
+                        manual: el.manual,
                     },
                 )?;
             }
@@ -1300,6 +1306,9 @@ where
             template,
             level: entry.level,
             overrides,
+            // The entry's own 「自动链接」 as the book has it (`kernel-v5.md`
+            // §16), so a project made from it starts the same.
+            auto_link: Some(entry.auto_link),
             mark: entry.mark.clone(),
             fields,
             kv,
@@ -1432,6 +1441,38 @@ where
         });
     }
 
+    // The custom modules the carried templates draw go with them, whole
+    // (`custom-modules.md` §11). A copy this build cannot read is not
+    // dropped quietly: the template is not saved.
+    let mut carried_modules = BTreeMap::new();
+    for tpl in &tpl_list {
+        for m in &tpl.modules {
+            let Some(mid) = m.config.module.as_deref() else {
+                continue;
+            };
+            if carried_modules.contains_key(mid) {
+                continue;
+            }
+            let id = dr_model::id::CustomModuleId::parse(mid).map_err(|e| {
+                ProjectTemplateError::Invalid(format!("custom module id {mid:?}: {e}"))
+            })?;
+            let copy = book_view.module_copy(&id).ok_or_else(|| {
+                ProjectTemplateError::Invalid(format!(
+                    "the book has no copy of custom module {mid:?} that template {:?} uses",
+                    tpl.id
+                ))
+            })?;
+            let name = copy.name();
+            let value = copy.value.map_err(|e| {
+                ProjectTemplateError::Invalid(format!(
+                    "custom module {:?} in this book cannot be read by this build: {e}",
+                    name.as_deref().unwrap_or(mid)
+                ))
+            })?;
+            carried_modules.insert(mid.to_owned(), value);
+        }
+    }
+
     let out = ProjectTemplateValue {
         format: PROJECT_TEMPLATE_FORMAT.into(),
         format_version: PROJECT_TEMPLATE_FORMAT_VERSION,
@@ -1448,6 +1489,7 @@ where
         memberships: extracted_memberships,
         views: extracted_views,
         template_prose,
+        modules: carried_modules,
     };
 
     validate_project_template_value(&out)?;
@@ -1611,7 +1653,8 @@ fn extract_entry_template(
             config: TemplateModuleConfig {
                 show_outline: m.config.show_outline,
                 task_todos: m.config.task_todos,
-                in_book: m.config.in_book,
+                // A custom module is never part of the book (`custom-modules.md` §16 item 2).
+                in_book: m.config.in_book && kind != TemplateModuleKind::Custom,
                 defs,
                 aliases_field: m.config.aliases_field.clone(),
                 color_field: m.config.color_field.clone(),
@@ -1622,6 +1665,11 @@ fn extract_entry_template(
                 default_rows: m.config.default_rows.max(1),
                 default_cols: m.config.default_cols.max(1),
                 arrangement,
+                module: if kind == TemplateModuleKind::Custom {
+                    m.config.module.as_ref().map(ToString::to_string)
+                } else {
+                    None
+                },
             },
             agent: m.agent.as_ref().map(Into::into),
         });
@@ -1744,6 +1792,7 @@ pub fn from_seed_template(
                 mark: se.mark.clone(),
                 template: se.template.clone(),
                 level: se.level,
+                auto_link: false,
                 overrides: se.overrides.clone(),
                 fields: se.fields.clone(),
                 kv: BTreeMap::new(),
@@ -1894,6 +1943,8 @@ pub fn from_seed_template(
             template: se.template.as_ref().map(ToString::to_string),
             level: se.level,
             overrides,
+            // A seed's entries start as new entries do where they live.
+            auto_link: None,
             mark: se.mark.clone(),
             fields,
             kv: BTreeMap::new(),
@@ -1986,6 +2037,7 @@ pub fn from_seed_template(
         memberships: Vec::new(),
         views,
         template_prose: BTreeMap::new(),
+        modules: BTreeMap::new(),
     };
     validate_project_template_value(&val)?;
     Ok(val)
@@ -2012,6 +2064,9 @@ pub struct MaterializedEntry {
     pub template: Option<EntryTemplateId>,
     pub level: bool,
     pub overrides: Option<LevelSettingsOverride>,
+    /// The entry's own 「自动链接」 the template carries; `None`: what a new
+    /// entry starts with where it lives ([`start_auto_links`]).
+    pub auto_link: Option<bool>,
     pub mark: Option<String>,
     pub fields: BTreeMap<ModuleId, BTreeMap<String, FieldValue>>,
     pub kv: BTreeMap<ModuleId, Vec<KvEntry>>,
@@ -2033,6 +2088,10 @@ pub struct MaterializedProjectTemplate {
     pub memberships: Vec<Membership>,
     pub views: Vec<TimelineView>,
     pub template_prose: BTreeMap<(EntryTemplateId, ModuleId), Vec<TemplateParagraph>>,
+    /// The book's copies of the custom modules the templates draw, under
+    /// the ids the template carries them by (`custom-modules.md` §7, §11):
+    /// a copy follows my modules when my modules have that id.
+    pub modules: BTreeMap<dr_model::id::CustomModuleId, dr_model::custom_module::ModuleValue>,
 }
 
 /// Validate `val` and materialize fresh UUIDv7 IDs and position keys for a new book.
@@ -2102,6 +2161,7 @@ pub fn materialize_project_template(
             },
             pos: Some(tab_pos.clone()),
             mount,
+            gone_title: None,
         });
     }
 
@@ -2242,6 +2302,7 @@ pub fn materialize_project_template(
             template,
             level: e.level,
             overrides,
+            auto_link: e.auto_link,
             mark: e.mark.clone(),
             fields,
             kv,
@@ -2312,6 +2373,13 @@ pub fn materialize_project_template(
         template_prose.insert((tid, mid), paras.clone());
     }
 
+    let mut modules = BTreeMap::new();
+    for (mid, value) in &val.modules {
+        let id = dr_model::id::CustomModuleId::parse(mid)
+            .map_err(|e| ProjectTemplateError::Invalid(format!("custom module id {mid:?}: {e}")))?;
+        modules.insert(id, value.clone());
+    }
+
     Ok(MaterializedProjectTemplate {
         entry_map,
         view_map,
@@ -2322,6 +2390,7 @@ pub fn materialize_project_template(
         memberships,
         views,
         template_prose,
+        modules,
     })
 }
 
@@ -2332,6 +2401,9 @@ pub fn apply_materialized_project_template(
     created_at: Timestamp,
 ) -> Result<()> {
     txn.project().set_full(&mat.project)?;
+    for (id, value) in &mat.modules {
+        txn.put_module_copy(id, value, &crate::v3::modules::CopySource::Template)?;
+    }
     for tpl in &mat.templates {
         txn.template(&tpl.id)?.set_full(tpl)?;
     }
@@ -2374,7 +2446,17 @@ pub fn apply_materialized_project_template(
         if entry.primary.is_some() {
             w.primary(entry.primary.as_ref())?;
         }
+        if let Some(on) = entry.auto_link {
+            w.auto_link(on)?;
+        }
     }
+    start_auto_links(
+        txn,
+        mat.entries
+            .iter()
+            .filter(|e| e.auto_link.is_none())
+            .map(|e| &e.id),
+    )?;
     for m in &mat.memberships {
         txn.put_membership(&m.host, &m.member, m.pos.as_ref(), Some(created_at))?;
     }
@@ -2391,6 +2473,36 @@ pub fn apply_materialized_project_template(
         for pin in &view.pins {
             w.put_pin(pin)?;
         }
+    }
+    Ok(())
+}
+
+/// Give each of `created` (entries a project template just wrote that
+/// carry no switch of their own: the built-in template's, a template's
+/// written without one) the 「自动链接」 a new entry starts with where it
+/// lives ([`dr_model::v3::new_entry_auto_link`], `kernel-v5.md` §16). Call
+/// after every entry and its overrides are written.
+pub fn start_auto_links<'e>(
+    txn: &mut crate::v3::BookTxnV3<'_>,
+    created: impl IntoIterator<Item = &'e dr_model::id::EntryId>,
+) -> crate::Result<()> {
+    let graph = txn.view().graph();
+    let on: Vec<dr_model::id::EntryId> = created
+        .into_iter()
+        .filter(|id| {
+            graph.entries.get(*id).is_some_and(|e| {
+                dr_model::v3::new_entry_auto_link(
+                    e.parent.as_ref(),
+                    e.template.as_ref(),
+                    &graph.entries,
+                    &graph.templates,
+                )
+            })
+        })
+        .cloned()
+        .collect();
+    for id in on {
+        txn.entries().entry(&id)?.auto_link(true)?;
     }
     Ok(())
 }

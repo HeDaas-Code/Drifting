@@ -16,13 +16,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $next = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 
-if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
-    -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
-  choco install nsis --no-progress -y | Out-Null
-}
-
 $bundleArgs = @{
   BuildProfile = 'debug'
+  InstallNsis  = $true
   SkipBuild    = $true
 }
 if ($Target) { $bundleArgs['Target'] = $Target }

@@ -45,6 +45,14 @@ ID, the time, and a few context values (for example the flush reason or the
 Yjs document family, never an identifier or text). A signed-in Hosted session
 adds the account so the maintainer can follow up.
 
+Hosted reports include the OS version (`context.osVersion`) when the native
+shell has supplied it. A packaged renderer also records the source revision
+(`context.buildId`), taken from the Git checkout or a hexadecimal
+`DRIFTING_BUILD_REVISION` supplied by the build. A native panic uses the
+app version recorded at the crash, has no build revision, and records the OS
+version of the next launch when available. Reports already on disk keep their
+original fields.
+
 A `render-failure` also names its boundary (`scope`) and, as `component1` to
 `component8`, the innermost component frames of React's component stack that
 carry a source position (`componentStackContext`). An error React itself throws,
@@ -68,7 +76,7 @@ When a step of the Tauri `setup` hook in `src-tauri/src/lib.rs` fails, Tauri
 panics at its own `app.rs` with "Failed to setup app: error encountered during
 setup hook: " in front of the error; `setupStep` then names the step
 (`database-gateway`, `deep-link`, `webview-configure`, `window-fit`,
-`window-show`, `tray`, `media-devices`, `ios-window`; see
+`window-show`, `tray`, `ios-window`; see
 `crash_reports::enter_setup_step`). A panic inside a step on the thread running
 it carries the step too. What fails before the panic hook is installed (the
 windows created from the configuration, plugins, the data folders) leaves no
@@ -81,6 +89,11 @@ three levels deep, each as `Name: message` (or the bare string a native command
 rejected with), sanitized like the message. The local durability barrier names
 the steps that failed in its message, for example
 `1 local persistence step(s) failed: session-token [AggregateError: … [secure storage write failed]]`.
+A failed database statement (Drizzle's `Failed query: <sql> params: <values>`)
+is reported as its statement and table followed by the database's reason, for
+example `Failed query: insert into "element" [Error: FOREIGN KEY constraint failed]`;
+its values are the author's data and are never sent. Before 2026-11-19 the
+whole statement filled the 300 characters and the reason was cut off.
 
 `crash-sanitize.ts` truncates messages to 300 characters, replaces runs of 12 or
 more CJK characters, quoted spans over 40 characters and runs of 13 or more
@@ -165,10 +178,21 @@ notification. Closing the dialog keeps it. The note is sent as feedback with
 `services/diagnostics/feedback.ts` and `features/feedback/FeedbackDialog.tsx`.
 The dialog opens from the account menu, Settings → About and a crash
 follow-up. It holds the author's message (up to 5000 characters), a reply-to
-address (the signed-in account's email by default; optional, validated as one
-plain address) and a switch, on by default, for the sanitized diagnostic
-summary of Settings → Privacy, which the dialog takes once as it opens and can
-preview. ⌘↩ sends.
+address (the signed-in account's email by default, validated as one plain
+address) and a switch, on by default, for the sanitized diagnostic summary of
+Settings → Privacy, which the dialog takes once as it opens and can preview.
+⌘↩ sends.
+
+Feedback the Hosted service stores must carry the reply-to address
+(`feedbackContactRequired`), so the maintainer can answer it: the field's
+placeholder reads Required and Send stays disabled until it holds an address.
+Since 2026-11-23; before that the address was optional, and feedback from
+authors who were not signed in could not be answered. The address stays
+optional for a crash follow-up, which explains a report and asks for nothing
+back, and when the message goes to the mail client, where it arrives from the
+author's own address. The service's contract is unchanged: `contactEmail` may
+still be null, as it is from follow-ups and from builds up to
+`0.1.0-alpha.12`.
 
 Feedback is sent on purpose, so it ignores the automatic report switch. With a
 Hosted service and a network it goes to

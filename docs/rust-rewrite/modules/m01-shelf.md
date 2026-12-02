@@ -241,3 +241,24 @@ M3 Pro，release，离屏（GPUI 的测试平台，真的 macOS 排字和 Metal 
 ## 书卡不再显示章数（2026-11-14）
 
 作者 2026-11-14 定：书架上不再出现「N 章」。书卡的那一行只剩字数、故事线数、要素数；放进最近删除的确认里也去掉了章数（own 文案 `projectPicker.trash.bodyWithoutChapters`，九种语言，从 0.1 那句删掉章数一段得来）。`book.shelf` 的 `chapters` 仍然给出（封面和场景在用），只是界面不显示。顺带从 `keys.txt` 去掉了四个没人用的键：`projectPicker.desk.chaptersUnit`、`projectPicker.trash.body`，以及一直没人用、只是被 `desk::CHAPTERS_UNIT` 这串字碰巧盖住的 `rightSidebar.stats.chapter`、`rightSidebar.kickers.stats.chapter`（`dr-shell/tests/strings.rs` 按子串判断用没用到，别名 `k` 加 `::CHAPTER` 正好出现在 `desk::CHAPTERS_UNIT` 里）。没有在真窗口里看过改后的书卡。
+
+## 内核 v5 · 「全部项目」页的两处和新建对话框（2026-11-18 作者定的）
+
+kernel-v5 第 15 节第 51 到 53 条，作者「全照建议」。由 `handoff/v5-followups.md` 的 TS 做。
+
+- 左栏的导入项目、导入模板、导入（Drifting 0.1）三行一律两行：名字一行、后缀一行。原来放得下排一行，中文下高低不齐。
+- 「新建项目」卡去掉「从一张白纸开始」，只留「＋」和「新建项目」。
+- 新建项目失败写「没能新建项目，请重试。」，悬停卡「编辑」模板打不开写「没能打开这个模板。」，窗口底部的提示失败时不画对勾；忙的时候「我的模板」的展开收起也锁住。
+- 照现在的：新建对话框跟着书库变；按回车也新建；「导入模板」和「导入项目」一个样。
+
+TS 的实现与回归（2026-11-18）：`dr-view-shelf/src/view.rs` 把三个导入的名字和后缀固定为两行，最近删除的计数继续跟着名字。`templates.rs` 在提交期间锁住「我的模板」折叠按钮。打开项目模板失败时，窗口底部用和另存失败同一个警告记号。
+
+`dr-view-shelf/tests/v5_pt3_shelf_templates.rs` 实测默认和最大界面字号下的两行高度与新建卡的内容位置，也覆盖提交时的折叠按钮、创建项目失败与打开模板失败。`dr-view-shelf/scenarios/v5f-ts-template-shelf.json` 用隔离窗口截两种语言的全部项目，并核对关药丸后的模板列表。
+
+TS 合并树 `dc96f1662` 的全套检查通过，Rust 工作区 3,109 通过、0 失败、21 项原有忽略。macOS 的 2× 副屏用 lite 合成种子完成 52 步，核对了英文默认字号和简中最大字号，关药丸后空白模板消失、保存过的保留。
+
+## CM3：我的模块（2026-11-24）
+
+「我的模板」下面一节「我的模块」（`src/modules.rs`）：一个模块一行（「线装」记号），悬停卡里名字、用示例画的「一块」、编辑、导出（.driftingmodule）、删除（先问一句，照「我的模板」）；「导入模板」下面多一行「导入模块 .driftingmodule」（`ImportModule` 动作，`dr-view-transfer` 接）。「编辑」收起「全部项目」，在窗口开着的项目（没开着就开最近改过的）里打开工作台药丸。数据在 `ShelfData::modules`，听 `module:` 文档的存储事件重读。详见 [m44-custom-modules.md](m44-custom-modules.md)「工作台、我的模块、导出导入（CM3）」；测试 `tests/cm3_shelf_modules.rs`。
+
+CW（2026-11-24 第二轮）：悬停卡里的模块按原型的比例缩到 0.62（`PREVIEW_ZOOM`），不再原大折行。GPUI 不能缩放着画一整块，所以缩在交给渲染器的东西上（`zoom_plan` 缩版面里的间距、内边距、圆角、最宽、格的列宽，`zoom_scale` 缩字号表），渲染器自己定死的记号、点、轴线、发丝线不缩。测试 `the_zoom_scales_every_size_of_the_layout_and_the_type`、`the_card_draws_the_module_scaled_to_fit`。

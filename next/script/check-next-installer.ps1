@@ -8,7 +8,12 @@ $installed = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
 if ($installed.ExitCode -ne 0) { throw "NSIS install failed ($($installed.ExitCode))" }
 $app = $null
 try {
-  foreach ($file in @('drifting.exe', 'uninstall.exe', 'fonts\DriftingSans-Regular.ttf', 'fonts\DriftingSerif-Regular.ttf', 'fonts\SarasaMonoSC-Regular.ttf')) {
+  $requiredFiles = @(
+    'drifting.exe', 'uninstall.exe',
+    'fonts\DriftingSans-Regular.ttf', 'fonts\DriftingSerif-Regular.ttf', 'fonts\SarasaMonoSC-Regular.ttf',
+    'dictation\whisper-cli.exe', 'dictation\whisper-LICENSE.txt'
+  )
+  foreach ($file in $requiredFiles) {
     if (-not (Test-Path (Join-Path $dir $file))) { throw "Installed file missing: $file" }
   }
   $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"

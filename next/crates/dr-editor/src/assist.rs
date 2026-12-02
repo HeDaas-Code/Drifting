@@ -73,6 +73,8 @@ use loro::LoroValue;
 
 use crate::entity_links::{self, NameIndex};
 
+pub mod relate;
+
 /// The pause after typing before automatic links are written.
 pub const LINK_DELAY: Duration = Duration::from_millis(500);
 /// How long a selection rests before its bar shows.
@@ -179,7 +181,7 @@ impl SlashAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            SlashAction::Mention => "人物链接",
+            SlashAction::Mention => "条目链接",
             SlashAction::Todo => "待办",
             SlashAction::Comment => "批注",
             SlashAction::PositionLink => "位置链接",
@@ -188,7 +190,9 @@ impl SlashAction {
 
     fn words(self) -> &'static [&'static str] {
         match self {
-            SlashAction::Mention => &["@", "mention", "link", "人物", "要素", "链接"],
+            SlashAction::Mention => &[
+                "@", "mention", "link", "entry", "条目", "人物", "要素", "链接",
+            ],
             SlashAction::Todo => &["todo", "task", "待办"],
             SlashAction::Comment => &["comment", "note", "批注"],
             SlashAction::PositionLink => &["location", "link", "位置"],
@@ -303,7 +307,8 @@ pub enum MenuRow {
         target: LinkTarget,
         group: entity_links::NameGroup,
     },
-    /// 「创建要素「name」」.
+    /// 「创建条目「name」」.
+    CreateEntry(String),
     Block(BlockChoice),
     Action(SlashAction),
     /// A material note's own entry.
@@ -378,11 +383,19 @@ pub enum AssistEvent {
     },
     /// The slash menu's 表格 (a material note): a table at the caret.
     InsertTable { chapter: usize },
+    /// 建立 in the relation composer placed a pair in relation row `row`
+    /// (`relation_row.create_pair`, which also answers an existing pair's
+    /// row): the host shows that row in the right column.
+    RelationPlaced { row: String },
     /// 插入素材…: material `material` embedded at the caret. `chapter` is
     /// the chapter the menu was opened in; the caret may have left it while
     /// the system's file window was open (`BookEditor::insert_material` says
     /// where the file goes then).
     InsertMaterial { chapter: usize, material: String },
+    /// The link card's 「自动链接」: the host turns entry `entry`'s own
+    /// switch to `on` (`entry.set_auto_link`, `kernel-v5.md` §16) and says
+    /// so when the book refuses it.
+    AutoLink { entry: String, on: bool },
 }
 
 #[derive(Clone, Debug)]
@@ -421,6 +434,9 @@ pub struct Assist {
     extension: Option<Rc<crate::links::DriftingExtension>>,
     assist_origin: Rc<Cell<gpui::Point<Pixels>>>,
     names: Option<Rc<NameIndex>>,
+    /// Every live entry's names, for the @ picker (`kernel-v5.md` §16: it
+    /// lists the book's live entries whatever their 「自动链接」).
+    mention_names: Option<Rc<NameIndex>>,
     mention_assets: Option<Vec<MentionAsset>>,
     material_picker: Option<MaterialPickerState>,
     /// How many times `asset.list` ran for the slash file picker (for tests;
@@ -430,6 +446,7 @@ pub struct Assist {
     /// tests).
     pub names_dropped: usize,
     auto_links: bool,
+    entity_link_interactive: bool,
     /// Paragraphs typed in since the last automatic-link pass: chapter, block
     /// id, and the line index when it has none.
     pending: Vec<(usize, Option<String>, usize)>,
@@ -473,6 +490,13 @@ pub struct Assist {
     /// The v3 page host supplies localized format names; legacy hosts keep their labels.
     block_labels: Option<[SharedString; 6]>,
     entry_label: Option<SharedString>,
+    /// Relations in the prose: lines between linked names, the card's
+    /// 「建关系」 and its composer ([`relate`]).
+    relate: relate::Relate,
+    /// The chapter the input method is composing in, as last told to its
+    /// document's session ([`Self::follow_composition`]).
+    composing: Option<usize>,
+    _composition: Subscription,
 }
 
 /// A paragraph's links before an edit: chapter, block id, line, and
@@ -502,6 +526,7 @@ impl Assist {
             this.on_editor(event, window, cx)
         });
         let decor_events = Self::watch_decorations(&editor, window, cx);
+        let composition = cx.observe(&editor, |this, _, cx| this.follow_composition(cx));
         let undo_counts = Self::counts(&editor, cx);
         let line_counts = Self::lines(&editor, cx);
         let mut assist = Assist {
@@ -512,11 +537,13 @@ impl Assist {
             extension: None,
             assist_origin: Rc::new(Cell::new(point(px(0.), px(0.)))),
             names: None,
+            mention_names: None,
             mention_assets: None,
             material_picker: None,
             material_list_calls: 0,
             names_dropped: 0,
             auto_links: true,
+            entity_link_interactive: true,
             pending: Vec::new(),
             link_task: None,
             undo_counts,
@@ -539,7 +566,11 @@ impl Assist {
             card_task: None,
             over_card: false,
             _decor_events: decor_events,
+            relate: relate::Relate::new(),
+            composing: None,
+            _composition: composition,
         };
+        assist.watch_relation_focus(window, cx);
         // What the book is called now: new names are told from these.
         assist.names();
         assist
@@ -589,8 +620,13 @@ impl Assist {
             this.on_editor(event, window, cx)
         });
         self._decor_events = Self::watch_decorations(&editor, window, cx);
+        // The old editor's composition is no longer this assist's to tell.
+        let composing = self.composing.take();
+        self.tell_composing(composing, false, cx);
+        self._composition = cx.observe(&editor, |this, _, cx| this.follow_composition(cx));
         self.pointed_link = None;
         self.close_card();
+        self.drop_compose();
         self.undo_counts = Self::counts(&editor, cx);
         self.line_counts = Self::lines(&editor, cx);
         self.editor = editor;
@@ -604,6 +640,34 @@ impl Assist {
         cx.notify();
     }
 
+    /// Tells the document the input method is composing in that it is, and
+    /// the one it stopped composing in that it is not: the links a switch
+    /// turned on asks for wait until the composition ends (F3's
+    /// `autolink::backfill`, `ProseSession::set_composing`).
+    fn follow_composition(&mut self, cx: &mut Context<Self>) {
+        let now = self.editor.read(cx).composition().map(|c| c.chapter);
+        if now == self.composing {
+            return;
+        }
+        self.tell_composing(self.composing, false, cx);
+        self.tell_composing(now, true, cx);
+        self.composing = now;
+    }
+
+    fn tell_composing(&self, chapter: Option<usize>, on: bool, cx: &App) {
+        let Some(chapter) = chapter else { return };
+        if let Some(source) = self
+            .editor
+            .read(cx)
+            .book()
+            .chapters
+            .get(chapter)
+            .and_then(|c| c.doc.source_as::<crate::source::SessionSource>())
+        {
+            source.session().set_composing(on);
+        }
+    }
+
     pub fn set_extension(&mut self, ext: Rc<crate::links::DriftingExtension>) {
         self.extension = Some(ext);
     }
@@ -613,7 +677,9 @@ impl Assist {
     /// name in the text already written is the command's (F3's
     /// `autolink`); its links reach this editor as someone else's write.
     pub fn invalidate_names(&mut self, cx: &mut Context<Self>) {
+        self.relate.invalidate();
         self.names = None;
+        self.mention_names = None;
         self.mention_assets = None;
         self.names_dropped += 1;
         cx.notify();
@@ -625,6 +691,14 @@ impl Assist {
         if !on {
             self.pending.clear();
             self.link_task = None;
+        }
+    }
+
+    /// The setting `editor.entity_link_interactive`.
+    pub fn set_entity_link_interactive(&mut self, on: bool) {
+        self.entity_link_interactive = on;
+        if !on {
+            self.close_card();
         }
     }
 
@@ -686,6 +760,24 @@ impl Assist {
             }
         }
         self.names.clone()
+    }
+
+    /// Every live entry's names for the @ picker, read once until the book's
+    /// names change.
+    fn mention_names(&mut self) -> Option<Rc<NameIndex>> {
+        if self.mention_names.is_none() {
+            match self.ws.book_mention_names(&self.book) {
+                Ok(names) => {
+                    let groups = names
+                        .iter()
+                        .map(|n| (n.target.id.clone(), entity_links::NameGroup::Entry))
+                        .collect();
+                    self.mention_names = Some(Rc::new(NameIndex::new(names).with_groups(groups)));
+                }
+                Err(e) => log::warn!("dr-editor: entries of {}: {e}", self.book),
+            }
+        }
+        self.mention_names.clone()
     }
 
     /// The target id of chapter `chapter`'s own document (never linked).
@@ -1051,7 +1143,7 @@ impl Assist {
             MenuKind::Mention => {
                 let own = self.own_id(chapter).map(str::to_owned);
                 let mut rows: Vec<MenuRow> = self
-                    .names()
+                    .mention_names()
                     .map(|names| {
                         names
                             .search(query, MAX_ROWS + 1)
@@ -1078,6 +1170,15 @@ impl Assist {
                         target: LinkTarget::new(dr_model::kind::EntityKind::Asset, a.id),
                         group: entity_links::NameGroup::Asset,
                     }));
+                }
+                let trimmed = query.trim();
+                if !trimmed.is_empty() {
+                    let exact = rows.iter().any(|r| {
+                        matches!(r, MenuRow::Link { name, .. } if name.eq_ignore_ascii_case(trimmed))
+                    });
+                    if !exact {
+                        rows.push(MenuRow::CreateEntry(trimmed.to_owned()));
+                    }
                 }
                 rows
             }
@@ -1134,6 +1235,7 @@ impl Assist {
     /// Esc: the picker closes and stays closed for this trigger.
     pub fn dismiss(&mut self, cx: &mut Context<Self>) {
         self.close_card();
+        self.drop_compose();
         self.material_picker = None;
         if let Some(m) = self.menu.take() {
             self.dismissed = Some((m.chapter, m.at));
@@ -1160,6 +1262,9 @@ impl Assist {
         match row {
             MenuRow::Link { name, target, .. } => {
                 self.insert_link(chapter, at..caret, &name, &target, window, cx);
+            }
+            MenuRow::CreateEntry(name) => {
+                self.create_and_insert_link(chapter, at..caret, &name, window, cx);
             }
 
             MenuRow::Block(choice) => self.apply_block(chapter, at..caret, choice, window, cx),
@@ -1531,7 +1636,8 @@ impl Assist {
         cx: &mut Context<Self>,
     ) {
         let key = inline::entity_key(&target.id);
-        let value = entity_links::link_value(target);
+        // Picked with @: recorded as manual (`kernel-v5.md` §16).
+        let value = entity_links::picked_link_value(target);
         let text = format!("{name} ");
         let len = name.chars().count();
         self.write(chapter, HostStep::Own, window, cx, move |doc| {
@@ -1539,6 +1645,75 @@ impl Assist {
             doc.mark(range.start..range.start + len, &key, value, ORIGIN_USER);
             Some(range.start + len + 1)
         });
+    }
+
+    /// Creates a new linkable entry from `@query` and inserts a manual link to it.
+    fn create_and_insert_link(
+        &mut self,
+        chapter: usize,
+        range: Range<usize>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Pick a linkable non-level template from the book without recognizing
+        // any built-in template id; prefer a container whose default child
+        // template matches it.
+        let picked = crate::v3::read(&self.ws, &self.book, |v| {
+            let entries = v.entries_map();
+            let templates = v.templates_map();
+            let live_templates: Vec<_> = templates
+                .values()
+                .filter(|t| t.deleted_at.is_none())
+                .collect();
+            let tpl = live_templates
+                .iter()
+                .find(|t| t.linkable && !t.level && t.settings.accept != Some(true))
+                .or_else(|| live_templates.iter().find(|t| t.linkable && !t.level))
+                .or_else(|| live_templates.iter().find(|t| !t.level))
+                .or_else(|| live_templates.first())
+                .map(|t| t.id.to_string());
+            let parent = tpl.as_ref().and_then(|tid| {
+                entries
+                    .values()
+                    .find(|e| {
+                        e.deleted_at.is_none()
+                            && e.level
+                            && dr_model::v3::resolve_level_settings(
+                                Some(&e.id),
+                                &entries,
+                                &templates,
+                            )
+                            .default_template
+                            .as_ref()
+                            .is_some_and(|c| c.as_str() == tid)
+                    })
+                    .map(|e| e.id.to_string())
+            });
+            (tpl, parent)
+        })
+        .ok();
+        let (template, parent) = match picked {
+            Some((Some(t), p)) => (t, p),
+            _ => return,
+        };
+        let mut payload = serde_json::json!({
+            "book": self.book,
+            "template": template,
+            "title": name,
+        });
+        if let Some(p) = parent {
+            payload["parent"] = serde_json::Value::String(p);
+        }
+        let Ok(out) = crate::v3::call(&self.ws, "entry.create", payload) else {
+            return;
+        };
+        let Some(id) = out["id"].as_str() else {
+            return;
+        };
+        let target = LinkTarget::new(dr_model::kind::EntityKind::Entry, id);
+        self.invalidate_names(cx);
+        self.insert_link(chapter, range, name, &target, window, cx);
     }
 
     /// Drifting's own slash entries: `/query` goes, then the action.
@@ -1727,6 +1902,7 @@ impl Assist {
         self.card = None;
         self.card_task = None;
         self.over_card = false;
+        self.relate.card_closed();
     }
 
     fn on_decoration(
@@ -1738,6 +1914,11 @@ impl Assist {
         let DecorationEvent::Pointed { ids } = event else {
             return;
         };
+        // While a relation is being made or link interaction is off, a name is not carded.
+        if self.relate.composing() || !self.entity_link_interactive {
+            self.pointed_link = None;
+            return;
+        }
         let link = ids
             .iter()
             .find(|(_, k)| k.group == "links")
@@ -1789,10 +1970,20 @@ impl Assist {
         let range = e.decoration_range(chapter, "links", id)?;
         let doc = &e.book().chapters.get(chapter)?.doc;
         let marks = doc.marks_before(range.start + 1);
-        let (target, value) = marks.entities().next()?;
-        {
+        // The first mark there that reads as a link (`kernel-v5.md` §16).
+        marks.entities().find_map(|(target, value)| {
             let link = dr_doc::prose::v3::decode_entity_link(target, value)?;
-            Some(LinkTarget::new(link.kind, link.target))
+            self.shows_as_link(&link, value)
+                .then(|| LinkTarget::new(link.kind, link.target))
+        })
+    }
+
+    /// Whether `link` (its raw `value`) reads as a link now: through the
+    /// editor's extension when it has one, from the book otherwise.
+    fn shows_as_link(&self, link: &dr_model::v3::EntityLinkV3, value: &loro::LoroValue) -> bool {
+        match &self.extension {
+            Some(x) => x.show(&link.kind, &link.target, value).is_link(),
+            None => crate::v3::link_show(&self.ws, &self.book, link).is_link(),
         }
     }
 
@@ -1810,10 +2001,14 @@ impl Assist {
         }
     }
 
-    /// A plain click on a live link: the host opens its target.
-    pub fn link_clicked(&mut self, cx: &mut Context<Self>) {
+    /// A plain click on a live link: the host opens its target. Returns whether
+    /// an entity link was handled.
+    pub fn link_clicked(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.relate.composing() || !self.entity_link_interactive {
+            return false;
+        }
         let Some((chapter, id)) = self.pointed_link.clone() else {
-            return;
+            return false;
         };
         {
             let link = self
@@ -1829,14 +2024,46 @@ impl Assist {
                         .map(|c| c.doc.marks_before(r.start + 1))
                 })
                 .and_then(|m| {
-                    m.entities()
-                        .find_map(|(t, v)| dr_doc::prose::v3::decode_entity_link(t, v))
+                    m.entities().find_map(|(t, v)| {
+                        dr_doc::prose::v3::decode_entity_link(t, v)
+                            .filter(|link| self.shows_as_link(link, v))
+                    })
                 });
             self.close_card();
             if let Some(link) = link {
                 self.open_entity_link_v3(link, cx);
+                return true;
             }
         }
+        false
+    }
+
+    /// Opens an external `http://` or `https://` URL link under the caret, if any.
+    pub fn url_link_clicked(&mut self, cx: &mut Context<Self>) -> bool {
+        let url = self.editor.update(cx, |e, _| {
+            let sel = e.selection();
+            if !sel.is_empty() {
+                return None;
+            }
+            let doc = &e.book().chapters.get(sel.chapter)?.doc;
+            let max = doc.max_cursor();
+            let candidate = if sel.head < max {
+                doc.marks_before(sel.head + 1).link().map(str::to_owned)
+            } else {
+                None
+            }
+            .or_else(|| {
+                (sel.head > 0)
+                    .then(|| doc.marks_before(sel.head).link().map(str::to_owned))
+                    .flatten()
+            });
+            candidate.filter(|u| u.starts_with("https://") || u.starts_with("http://"))
+        });
+        if let Some(url) = url {
+            cx.open_url(&url);
+            return true;
+        }
+        false
     }
 
     /// Body and table clicks share the versioned endpoint and raw mark reader.
@@ -1845,6 +2072,12 @@ impl Assist {
         link: dr_model::v3::EntityLinkV3,
         cx: &mut Context<Self>,
     ) {
+        // An automatic link whose entry's 「自动链接」 is off (or any while
+        // the setting is off) reads as text and opens nothing
+        // (`kernel-v5.md` §16); so does a trashed file's.
+        if !crate::v3::link_show(&self.ws, &self.book, &link).is_link() {
+            return;
+        }
         if crate::link_card::card_facts(
             &self.ws,
             &self.book,
@@ -1993,8 +2226,9 @@ impl Assist {
         let theme = Theme::of(window, cx);
         let mut list = Menu::new("dr-editor-picker").width(MenuWidth::Wide);
         let mut section: Option<NameGroup> = None;
+        let strings = crate::file_host::strings(cx);
         for (ix, row) in menu.rows.iter().enumerate() {
-            // Each group under its heading; 创建要素 after a hairline.
+            // Each group under its heading; 创建条目 after a hairline.
             match row {
                 MenuRow::Link { group, .. } if section != Some(*group) => {
                     if section.is_some() {
@@ -2009,6 +2243,9 @@ impl Assist {
                         list = list.section(label, &theme);
                     }
                     section = Some(*group);
+                }
+                MenuRow::CreateEntry(_) if ix > 0 => {
+                    list = list.separator(&theme);
                 }
 
                 // The slash menu: the formats, the rule, Drifting's own.
@@ -2060,14 +2297,37 @@ impl Assist {
                         (RowIcon::Mark(kind, None), name.clone().into(), None)
                     }
                 }
+                MenuRow::CreateEntry(name) => (
+                    Icon::Plus.into(),
+                    format!(
+                        "{}{name}{}",
+                        strings.mention_create_entry_prefix, strings.mention_create_entry_suffix
+                    )
+                    .into(),
+                    None,
+                ),
 
                 MenuRow::Block(choice) => (choice.icon().into(), self.block_label(*choice), None),
-                MenuRow::Action(action) => (action.icon().into(), action.label().into(), None),
+                MenuRow::Action(action) => {
+                    let label = match action {
+                        SlashAction::Mention => strings.slash_entry_link.clone(),
+                        SlashAction::Todo => strings.slash_todo.clone(),
+                        SlashAction::Comment => strings.slash_comment.clone(),
+                        SlashAction::PositionLink => strings.slash_position_link.clone(),
+                    };
+                    (action.icon().into(), label, None)
+                }
                 MenuRow::Note(choice) => {
-                    let label = if *choice == NoteChoice::Material {
-                        crate::file_host::strings(cx).slash_image_or_pdf
-                    } else {
-                        choice.label().into()
+                    let label = match choice {
+                        NoteChoice::Bullet => strings.slash_bullet_list.clone(),
+                        NoteChoice::Ordered => strings.slash_ordered_list.clone(),
+                        NoteChoice::Task => strings.slash_task_list.clone(),
+                        NoteChoice::Table => strings.slash_table.clone(),
+                        NoteChoice::Code => strings.slash_code_block.clone(),
+                        NoteChoice::InlineCode => strings.fmt_inline_code.clone(),
+                        NoteChoice::Callout => strings.slash_callout.clone(),
+                        NoteChoice::Highlight => strings.fmt_highlight.clone(),
+                        NoteChoice::Material => strings.slash_image_or_pdf.clone(),
                     };
                     (choice.icon().into(), label, None)
                 }
@@ -2076,7 +2336,7 @@ impl Assist {
                     title.clone().into(),
                     Some(if *pdf { "PDF" } else { "" }),
                 ),
-                MenuRow::Nothing(text) => (Icon::ImagePlus.into(), (*text).into(), None),
+                MenuRow::Nothing(_) => (Icon::ImagePlus.into(), strings.empty.clone(), None),
             };
             let this = this.clone();
             let mut item = MenuItem::new(("dr-editor-picker-row", ix), icon, label)
@@ -2309,9 +2569,10 @@ impl Assist {
     fn bar_element(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = Theme::of(window, cx);
         let p = theme.palette;
+        let strings = crate::file_host::strings(cx);
         let this = cx.entity();
-        let active: Vec<bool> = self.editor.update(cx, |e, _| {
-            [
+        let (active, active_blocks): (Vec<bool>, [bool; 5]) = self.editor.update(cx, |e, _| {
+            let marks = [
                 inline::BOLD,
                 inline::ITALIC,
                 inline::UNDERLINE,
@@ -2321,55 +2582,148 @@ impl Assist {
             ]
             .iter()
             .map(|k| e.mark_active(k))
-            .collect()
+            .collect();
+            let sel = e.selection();
+            let parts = if sel.spans_chapters() {
+                e.book().split_range(sel.book_range())
+            } else {
+                vec![(sel.chapter, sel.range())]
+            };
+            let mut any_line = false;
+            let mut all_body = true;
+            let mut all_h1 = true;
+            let mut all_h2 = true;
+            let mut all_h3 = true;
+            let mut all_quote = true;
+            for (chapter, range) in parts {
+                let Some(ch) = e.book().chapters.get(chapter) else {
+                    continue;
+                };
+                let doc = &ch.doc;
+                let (first, _) = doc.locate(range.start);
+                let (mut last, inner) = doc.locate(range.end);
+                if !range.is_empty() && inner == 0 && last > first {
+                    last -= 1;
+                }
+                for ix in first..=last.min(doc.visible_lines().saturating_sub(1)) {
+                    any_line = true;
+                    let line = doc.line(ix);
+                    let quoted = line.block.get(block::QUOTE).is_some();
+                    let special = quoted
+                        || line.block.get(block::LIST).is_some()
+                        || line.block.get(block::CODE_BLOCK).is_some()
+                        || line.block.get(block::CALLOUT).is_some()
+                        || line.block.get(block::RULE).is_some();
+                    all_body &= line.kind == BlockKind::Body && !special;
+                    all_h1 &= line.kind == BlockKind::H1;
+                    all_h2 &= line.kind == BlockKind::H2;
+                    all_h3 &= line.kind == BlockKind::H3;
+                    all_quote &= quoted;
+                }
+            }
+            let blocks = if any_line {
+                [all_body, all_h1, all_h2, all_h3, all_quote]
+            } else {
+                [false; 5]
+            };
+            (marks, blocks)
         });
+        let mac = cfg!(target_os = "macos");
+        let block_shortcut = |choice: BlockChoice| -> Option<&'static str> {
+            match (choice, mac) {
+                (BlockChoice::Body, true) => Some("⌘0"),
+                (BlockChoice::Body, false) => Some("Ctrl+0"),
+                (BlockChoice::H1, true) => Some("⌘1"),
+                (BlockChoice::H1, false) => Some("Ctrl+1"),
+                (BlockChoice::H2, true) => Some("⌘2"),
+                (BlockChoice::H2, false) => Some("Ctrl+2"),
+                (BlockChoice::H3, true) => Some("⌘3"),
+                (BlockChoice::H3, false) => Some("Ctrl+3"),
+                _ => None,
+            }
+        };
         let across = self.bar_across;
-        let block_button = |choice: BlockChoice, this: Entity<Assist>| {
-            IconButton::new(("dr-editor-bar-block", choice as usize), choice.icon())
+        let block_button = |choice: BlockChoice, selected: bool, this: Entity<Assist>| {
+            let mut btn = IconButton::new(("dr-editor-bar-block", choice as usize), choice.icon())
                 .label(self.block_label(choice))
                 .in_tray()
+                .selected(selected)
                 .disabled(across && choice == BlockChoice::Quote)
                 .on_click(move |_, window, cx| {
                     this.update(cx, |a, cx| a.bar_block(choice, window, cx))
-                })
+                });
+            if let Some(sc) = block_shortcut(choice) {
+                btn = btn.shortcut(sc);
+            }
+            btn
         };
-        let marks = [
-            (inline::BOLD, Icon::FmtBold, "粗体"),
-            (inline::ITALIC, Icon::FmtItalic, "斜体"),
-            (inline::UNDERLINE, Icon::FmtUnderline, "下划线"),
-            (inline::STRIKE, Icon::FmtStrike, "删除线"),
-            (inline::CODE, Icon::Code, "行内代码"),
-            (crate::highlight::KEY, Icon::Highlight, "高亮"),
+        let marks: [(&'static str, Icon, SharedString, Option<&'static str>); 6] = [
+            (
+                inline::BOLD,
+                Icon::FmtBold,
+                strings.fmt_bold,
+                Some(if mac { "⌘B" } else { "Ctrl+B" }),
+            ),
+            (
+                inline::ITALIC,
+                Icon::FmtItalic,
+                strings.fmt_italic,
+                Some(if mac { "⌘I" } else { "Ctrl+I" }),
+            ),
+            (
+                inline::UNDERLINE,
+                Icon::FmtUnderline,
+                strings.fmt_underline,
+                Some(if mac { "⌘U" } else { "Ctrl+U" }),
+            ),
+            (
+                inline::STRIKE,
+                Icon::FmtStrike,
+                strings.fmt_strike,
+                Some(if mac { "⇧⌘X" } else { "Ctrl+Shift+X" }),
+            ),
+            (inline::CODE, Icon::Code, strings.fmt_inline_code, None),
+            (
+                crate::highlight::KEY,
+                Icon::Highlight,
+                strings.fmt_highlight,
+                None,
+            ),
         ];
         let rule = || div().w(px(0.5)).h(px(18.)).mx(px(2.)).bg(p.hairline());
         let mut row = div().flex().flex_row().items_center().p(px(BAR_PAD));
-        for choice in [
+        for (idx, choice) in [
             BlockChoice::Body,
             BlockChoice::H1,
             BlockChoice::H2,
             BlockChoice::H3,
             BlockChoice::Quote,
-        ] {
-            row = row.child(block_button(choice, this.clone()));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            row = row.child(block_button(choice, active_blocks[idx], this.clone()));
         }
         row = row.child(rule());
-        for (ix, (key, icon, label)) in marks.into_iter().enumerate() {
+        for (ix, (key, icon, label, shortcut)) in marks.into_iter().enumerate() {
             let this = this.clone();
-            row = row.child(
-                IconButton::new(("dr-editor-bar-mark", ix), icon)
-                    .label(label)
-                    .in_tray()
-                    .selected(active[ix])
-                    .on_click(move |_, window, cx| {
-                        this.update(cx, |a, cx| a.bar_mark(key, window, cx))
-                    }),
-            );
+            let mut btn = IconButton::new(("dr-editor-bar-mark", ix), icon)
+                .label(label)
+                .in_tray()
+                .selected(active[ix])
+                .on_click(move |_, window, cx| {
+                    this.update(cx, |a, cx| a.bar_mark(key, window, cx))
+                });
+            if let Some(sc) = shortcut {
+                btn = btn.shortcut(sc);
+            }
+            row = row.child(btn);
         }
         row = row.child(rule());
         let comment = this.clone();
         row = row.child(
             IconButton::new("dr-editor-bar-comment", Icon::CommentPlus)
-                .label("添加批注")
+                .label(strings.bar_add_comment)
                 .in_tray()
                 .disabled(across)
                 .on_click(move |_, _, cx| comment.update(cx, |a, cx| a.bar_comment(cx))),
@@ -2488,6 +2842,8 @@ impl Render for Assist {
                 });
             }
         }
+        // The relation lines under the card, and the relation composer.
+        root = self.relation_overlay(root, window, cx);
         if let Some(card) = self.card.clone() {
             let painted = self
                 .editor
@@ -2496,9 +2852,53 @@ impl Render for Assist {
             if let Some(rect) =
                 painted.and_then(|p| p.boxes.iter().copied().reduce(|a, b| a.union(&b)))
             {
+                // Away from the lines: above the name when more go down.
+                let above = self.card_goes_above();
                 let this = cx.entity();
+                let actions = if card.facts.target.kind == dr_model::kind::EntityKind::Entry {
+                    let start = cx.entity();
+                    let switch = cx.entity();
+                    let on = card.facts.auto_link;
+                    let entry = card.facts.target.id.clone();
+                    vec![
+                        dr_ui::components::CardAction::new(
+                            "dr-editor-link-card-relate",
+                            Icon::KnotLinks,
+                            self.relate_label(),
+                        )
+                        .on_click(move |_, window, cx| {
+                            start.update(cx, |a, cx| a.start_relation(window, cx));
+                        })
+                        .into_any_element(),
+                        // The entry's own 「自动链接」 under 「建关系」
+                        // (`kernel-v5.md` §16): off, this link and every
+                        // automatic one to the entry read as text.
+                        dr_ui::components::CardAction::new(
+                            "dr-editor-link-card-auto-link",
+                            Icon::Hook,
+                            self.auto_link_label(),
+                        )
+                        .current(on)
+                        .on_click(move |_, _, cx| {
+                            let entry = entry.clone();
+                            switch.update(cx, |a, cx| {
+                                // Shown at once; turned off, the card goes
+                                // with the link once the editor redraws.
+                                if let Some(card) = a.card.as_mut() {
+                                    card.facts.auto_link = !on;
+                                }
+                                cx.emit(AssistEvent::AutoLink { entry, on: !on });
+                                cx.notify();
+                            });
+                        })
+                        .into_any_element(),
+                    ]
+                } else {
+                    Vec::new()
+                };
                 let body = div()
                     .id("dr-editor-link-card")
+                    .debug_selector(|| "dr-editor-link-card".into())
                     .occlude()
                     .on_hover(move |on, _, cx| {
                         let on = *on;
@@ -2510,12 +2910,22 @@ impl Render for Assist {
                             }
                         });
                     })
-                    .child(crate::link_card::card_element_in(&card.facts, window, cx));
-                root = root.child(dr_ui::components::float(
-                    Place::below(rect, 8.),
-                    Layer::Popover,
-                    body,
-                ));
+                    .child(crate::link_card::card_element_with(
+                        &card.facts,
+                        actions,
+                        window,
+                        cx,
+                    ));
+                let place = if above {
+                    Place::Above {
+                        rect,
+                        align: Align::Start,
+                        gap: 8.,
+                    }
+                } else {
+                    Place::below(rect, 8.)
+                };
+                root = root.child(dr_ui::components::float(place, Layer::Popover, body));
             }
         }
         if let Some((chapter, range)) = self.bar.clone().filter(|_| focused) {
@@ -2565,10 +2975,24 @@ fn wrap_at(
     let copy = assist.clone();
     let cut = assist.clone();
     let paste = assist.clone();
+    let plain = assist.clone();
+    // Where the editor is, for the relation lines and their composer.
+    let viewport = {
+        let probe = assist.clone();
+        canvas(
+            move |bounds, _, cx| probe.read(cx).relate.viewport.set(Some(bounds)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    };
     div()
         .when(fit_content, |d| d.w_full())
         .when(!fit_content, |d| d.size_full())
         .relative()
+        .child(viewport)
         .capture_action(move |_: &gpui_prose::input::actions::Copy, window, cx| {
             if crate::clipboard::copy(&copy.read(cx).editor.clone(), false, window, cx) {
                 cx.stop_propagation();
@@ -2580,7 +3004,20 @@ fn wrap_at(
             }
         })
         .capture_action(move |_: &gpui_prose::input::actions::Paste, window, cx| {
-            if crate::clipboard::paste(&paste.read(cx).editor.clone(), window, cx) {
+            // Drifting's own copy first, then another program's formatting;
+            // else gpui-prose pastes the plain text.
+            let editor = paste.read(cx).editor.clone();
+            if crate::clipboard::paste(&editor, window, cx)
+                || crate::clipboard::paste_html(&editor, window, cx)
+            {
+                cx.stop_propagation();
+            }
+        })
+        // ⇧⌘V: only the text, past every formatted paste above and the
+        // tables, images and files of the host's own ⌘V.
+        .capture_action(move |_: &crate::clipboard::PasteAsPlainText, window, cx| {
+            let editor = plain.read(cx).editor.clone();
+            if crate::clipboard::paste_plain_text(&editor, window, cx) {
                 cx.stop_propagation();
             }
         })
@@ -2606,7 +3043,7 @@ fn wrap_at(
             let key = event.keystroke.key.as_str();
             if key == "escape" {
                 let a = esc.read(cx);
-                if a.menu.is_some() || a.bar.is_some() || a.card.is_some() {
+                if a.menu.is_some() || a.bar.is_some() || a.card.is_some() || a.relate.composing() {
                     let focus = a.editor.read(cx).focus_handle(cx);
                     window.focus(&focus, cx);
                     esc.update(cx, |a, cx| a.dismiss(cx));
@@ -2671,11 +3108,17 @@ fn wrap_at(
         .on_mouse_up(gpui::MouseButton::Left, {
             let assist = assist.clone();
             move |event: &gpui::MouseUpEvent, _, cx| {
-                // A plain click (no drag, no modifier) on a link.
-                if event.click_count == 1 && !event.modifiers.modified() {
+                // A plain click on an entity link, or a plain/Cmd/Ctrl click on a URL link.
+                let cmd_or_plain = !event.modifiers.modified()
+                    || (event.modifiers.platform && !event.modifiers.shift && !event.modifiers.alt)
+                    || (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt);
+                if event.click_count == 1 && cmd_or_plain {
                     assist.update(cx, |a, cx| {
                         if a.editor.read(cx).selection().is_empty() {
-                            a.link_clicked(cx);
+                            if !event.modifiers.modified() && a.link_clicked(cx) {
+                                return;
+                            }
+                            let _ = a.url_link_clicked(cx);
                         }
                     });
                 }

@@ -1,7 +1,7 @@
 {
   "name": "drifting",
   "productName": "Drifting",
-  "version": "0.1.0-alpha.11",
+  "version": "0.1.0-alpha.15",
   "private": true,
   "packageManager": "pnpm@10.17.1",
   "engines": {
@@ -252,11 +252,10 @@
     "nanoid": "^5.1.6",
     "openai": "^6.39.0",
     "pdfjs-dist": "^6.2.108",
-    "pinyin-pro": "^3.29.3",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
     "react-i18next": "^16.0.0",
-    "react-router-dom": "^7.13.0",
+    "react-router-dom": "^7.18.5",
     "react-use-measure": "^2.1.7",
     "react-window": "^2.2.5",
     "uuid": "^13.0.0",

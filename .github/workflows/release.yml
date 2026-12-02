@@ -300,6 +300,8 @@ jobs:
       - run: corepack enable
       - run: corepack prepare pnpm@10.17.1 --activate
       - run: pnpm install --frozen-lockfile
+      - name: Verify the Tauri AppImage launcher
+        run: bash scripts/prepare-tauri-apprun.sh
       - name: Build the Linux packages and signed updater artifact
         run: node scripts/run-desktop-tauri.mjs build --online --target x86_64-unknown-linux-gnu --bundles appimage,deb
       - name: Collect Linux release files

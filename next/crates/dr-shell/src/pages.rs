@@ -41,13 +41,18 @@
 //! And the right sidebar's 帮手 tab ([`set_companion`], M31). Without it the
 //! tab stays empty. The right sidebar's 素材库 tab is drawn the same way
 //! ([`set_library`], M19); without it the shell lists the folders and
-//! materials itself.
+//! materials itself. The right sidebar's 「关系」 tab (RL) is drawn the same
+//! way ([`set_relations`]); without it the tab stays empty.
 //!
 //! And M24 (`dr-view-sea`): the sea of characters under every window
 //! ([`set_backdrop`]: drawn first, held by the bookshelf and the full-window
 //! waits, ebbing under the workspace), the first run before the bookshelf
 //! ([`set_first_run`]) and the workspace tour ([`set_guide`], the controls
 //! marked with [`anchor`] under the ids in [`anchors`]).
+//!
+//! And, for the module workbench (CW), images a page hands to the Agent
+//! ([`set_agent_images`], [`AgentImages`]) and pages drawn without the
+//! tools in the paper's corner ([`add_page_without_corner_tools`]).
 //!
 //! And what fills the Bottom Panel under the paper ([`add_bottom_panel`]):
 //! the timeline (M14) and the chapter in front's plot planner (M15), one
@@ -316,28 +321,112 @@ pub struct Guide {
     pub layer: LayerFn,
     /// Settings' 重新显示.
     pub reset: InApp,
+    /// Whether this device has already seen at least one guide (used to disable
+    /// 「重新显示」 when nothing has been dismissed yet).
+    pub has_seen: Rc<dyn Fn(&App) -> bool>,
 }
 
 /// The ids of the controls the workspace tour points at (`dr-view-sea`'s
 /// `tour::ids` re-exports them).
 pub mod anchors {
-    /// The left sidebar's Panel Tabs (章节, 要素, 构想), each half's.
+    /// The left column's Tab row, its manage button (筝柱) with it.
     pub const LEFT_PANEL_TAB: &str = "left-panel-tab";
-    /// The left sidebar's toggle, marked only while the sidebar is closed.
+    /// The left sidebar's toggle (the left crescent), marked only while the
+    /// sidebar is closed.
     pub const LEFT_SIDEBAR_CLOSED_TOGGLE: &str = "left-sidebar-closed-toggle";
-    /// Project Home's 新建 section (M02 marks it).
+    /// The left moon pair: the crescent opens the column, the full moon
+    /// fills the middle with it.
+    pub const LEFT_MOONS: &str = "left-moons";
+    /// Project Home's 新建 row (dr-view-home marks it).
     pub const HOME_CREATE: &str = "home-create";
-    /// The timeline's toggle at the paper's bottom right.
+    /// The timeline's toggle at the paper's bottom right (the bamboo).
     pub const TIMELINE_TOGGLE: &str = "timeline-toggle";
-    /// The Agent's Panel Tab in the right sidebar (its tab row, for now).
+    /// The Agent's tab in the right sidebar.
     pub const AGENT_TAB: &str = "agent-tab";
     /// The right sidebar's toggle, marked only while the sidebar is closed.
     pub const RIGHT_SIDEBAR_CLOSED_TOGGLE: &str = "right-sidebar-closed-toggle";
-    /// The torii right of the traffic lights: back to Project Home.
+    /// 全部项目, right of the traffic lights.
+    pub const ALL_PROJECTS: &str = "all-projects";
+    /// The torii right of it: back to Project Home.
     pub const PROJECT_HOME: &str = "project-home";
     /// The wind bell beside it: the notification center.
     pub const NOTIFICATIONS: &str = "notifications";
 }
+
+/// What a page brings into the side columns while it is in front and shows
+/// on the paper (the module workbench, `custom-modules.md` §8, CM3): the
+/// left column's content in place of the Tabs, the right column's tabs in
+/// place of 审阅 · 关系 · 素材库 · 统计, then the shell's own 「Agent」 (the
+/// same conversation). When the page goes behind another pill, is closed or
+/// is covered by a fill, the columns hold what they held before.
+#[derive(Clone)]
+pub struct PagePanels {
+    /// The left column under the title bar's band, its own tab row included.
+    pub left: AnyView,
+    /// The right column's tabs before 「Agent」.
+    pub right: Vec<PageTab>,
+}
+
+/// One of a page's right-column tabs ([`PagePanels`]).
+#[derive(Clone)]
+pub struct PageTab {
+    /// Unique among the page's tabs (not `agent`, the shell's).
+    pub slug: SharedString,
+    pub label: dr_i18n::Key,
+    /// The tab's body under the tab row (no header row of its own).
+    pub body: AnyView,
+}
+
+/// The slug of the shell's 「Agent」 among a page's right-column tabs.
+pub const AGENT_TAB: &str = "agent";
+
+type MakePanels = Rc<dyn Fn(&Target, PageViewHost, &mut Window, &mut App) -> Option<PagePanels>>;
+type PageTitle = Rc<dyn Fn(&Target, &App) -> Option<SharedString>>;
+
+/// Images a page hands to the Agent (CW: the module workbench's paper takes
+/// what the Agent column takes, `custom-modules.md` §8 入口 2): files
+/// dropped on it, or images pasted. The Agent's module checks them as it
+/// checks its own (CM4a).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentImages {
+    Files(Vec<std::path::PathBuf>),
+    Bytes(Vec<Vec<u8>>),
+}
+
+impl AgentImages {
+    /// What ⌘V on the clipboard `item` hands the Agent, as its composer
+    /// takes it (CM4a): the files on it; else its images when it has no
+    /// text (with text, a paste is text: some programs put an image beside
+    /// copied words). `None`: nothing for the Agent.
+    pub fn on_clipboard(item: &gpui::ClipboardItem) -> Option<AgentImages> {
+        let mut files = Vec::new();
+        let mut pictures = Vec::new();
+        let mut text = false;
+        for entry in item.entries() {
+            match entry {
+                gpui::ClipboardEntry::ExternalPaths(found) => {
+                    files.extend(found.paths().iter().cloned())
+                }
+                gpui::ClipboardEntry::Image(image) => pictures.push(image.bytes().to_vec()),
+                gpui::ClipboardEntry::String(_) => text = true,
+                #[allow(unreachable_patterns)]
+                _ => {}
+            }
+        }
+        if !files.is_empty() {
+            Some(AgentImages::Files(files))
+        } else if !text && !pictures.is_empty() {
+            Some(AgentImages::Bytes(pictures))
+        } else {
+            None
+        }
+    }
+}
+
+/// Hands images to the 「Agent」 tab's body (the [`set_companion`] panel).
+type TakeImages = Rc<dyn Fn(&AnyView, AgentImages, &mut App)>;
+/// Notifies a right-sidebar panel body of its current Fill width (`None` when narrow).
+type SetFillWidth = Rc<dyn Fn(&AnyView, Option<f32>, &mut App)>;
 
 type LocateAsset = Rc<dyn Fn(&WeakEntity<Workspace>, &str, &mut Window, &mut App)>;
 type CanDropFiles = Rc<dyn Fn(&[std::path::PathBuf], &App) -> bool>;
@@ -354,13 +443,24 @@ struct Pages {
     v3_bottom: Vec<(BottomPane, MakeBottom)>,
     backdrop: Option<Backdrop>,
     first_run: Option<MakeFirstRun>,
+    after_first_run: Vec<InWindow>,
     guide: Option<Guide>,
     companion: Option<MakeCompanion>,
+    companion_fill_width: Option<SetFillWidth>,
     library: Option<MakeCompanion>,
+    relations: Option<MakeCompanion>,
+    relations_fill_width: Option<SetFillWidth>,
     locate_asset: Option<LocateAsset>,
     pending_locate_asset: Option<String>,
     file_drop: Option<(CanDropFiles, OnDropFiles)>,
+    panels: Vec<MakePanels>,
+    titles: Vec<PageTitle>,
+    agent_images: Option<TakeImages>,
+    bare_corners: Vec<BareCorner>,
 }
+
+/// Whether a page draws without the tools in the paper's corner.
+type BareCorner = Rc<dyn Fn(&Target) -> bool>;
 
 /// Ephemeral sand-frame highlight triggered when jumping from a file's 「用在」
 /// row to an entry module, prose block, image field, or relation row, or when
@@ -525,6 +625,48 @@ pub(crate) fn page_view_for(
         .find_map(|make| make(target, host.clone(), window, cx))
 }
 
+/// Registers what a page brings into the side columns ([`PagePanels`]):
+/// asked once for a page, the first time it is in front with its columns
+/// shown (its target and a [`PageViewHost`]), it gives the panels or `None`
+/// to leave the columns as they are. The shell keeps them while the page's
+/// pill stays open.
+pub fn add_page_panels(
+    cx: &mut App,
+    make: impl Fn(&Target, PageViewHost, &mut Window, &mut App) -> Option<PagePanels> + 'static,
+) {
+    cx.default_global::<Pages>().panels.push(Rc::new(make));
+}
+
+/// The panels a module brings for `target`'s page, if any.
+pub(crate) fn page_panels_for(
+    target: &Target,
+    host: PageViewHost,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<PagePanels> {
+    let makers = cx.try_global::<Pages>()?.panels.clone();
+    makers
+        .iter()
+        .find_map(|make| make(target, host.clone(), window, cx))
+}
+
+/// Registers the name a pill, a page or a link shows for a target the book
+/// does not know (one of my modules: its workbench knows its name).
+pub fn add_page_title(
+    cx: &mut App,
+    title: impl Fn(&Target, &App) -> Option<SharedString> + 'static,
+) {
+    cx.default_global::<Pages>().titles.push(Rc::new(title));
+}
+
+/// The name a module gives `target` ([`add_page_title`]), if any.
+pub fn page_title(target: &Target, cx: &App) -> Option<SharedString> {
+    cx.try_global::<Pages>()?
+        .titles
+        .iter()
+        .find_map(|title| title(target, cx))
+}
+
 /// Registers rows for pages' ⋯ menus: asked each time a page's menu opens
 /// (its target and a [`PageMenuHost`]), it gives that page's sections, or
 /// none. Called while the workspace draws: build rows, do not read or
@@ -638,6 +780,90 @@ pub(crate) fn library_for(
     Some(make(ws, window, cx))
 }
 
+/// Registers the right sidebar's 「关系」 tab (RL, `dr-view-relations`), as
+/// [`set_library`]: asked once per pane the first time that pane shows the
+/// tab; its head goes in the tab's header row, its body fills the pane.
+/// Called while the workspace draws: do not read or update the workspace
+/// in `make`.
+pub fn set_relations(
+    cx: &mut App,
+    make: impl Fn(WeakEntity<Workspace>, &mut Window, &mut App) -> LeftPanel + 'static,
+) {
+    cx.default_global::<Pages>().relations = Some(Rc::new(make));
+}
+
+pub(crate) fn relations_for(
+    ws: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<LeftPanel> {
+    let make = cx.try_global::<Pages>()?.relations.clone()?;
+    Some(make(ws, window, cx))
+}
+
+/// Registers a Fill-width listener for the 「关系」 tab's body.
+pub fn set_relations_fill_width(
+    cx: &mut App,
+    notify: impl Fn(&AnyView, Option<f32>, &mut App) + 'static,
+) {
+    cx.default_global::<Pages>().relations_fill_width = Some(Rc::new(notify));
+}
+
+pub(crate) fn notify_relations_fill_width(body: &AnyView, width: Option<f32>, cx: &mut App) {
+    if let Some(cb) = cx
+        .try_global::<Pages>()
+        .and_then(|p| p.relations_fill_width.clone())
+    {
+        cb(body, width, cx);
+    }
+}
+
+/// Registers a Fill-width listener for the 「Agent」 tab's body.
+pub fn set_companion_fill_width(
+    cx: &mut App,
+    notify: impl Fn(&AnyView, Option<f32>, &mut App) + 'static,
+) {
+    cx.default_global::<Pages>().companion_fill_width = Some(Rc::new(notify));
+}
+
+pub(crate) fn notify_companion_fill_width(body: &AnyView, width: Option<f32>, cx: &mut App) {
+    if let Some(cb) = cx
+        .try_global::<Pages>()
+        .and_then(|p| p.companion_fill_width.clone())
+    {
+        cb(body, width, cx);
+    }
+}
+
+/// Registers what takes images a page hands to the Agent
+/// ([`crate::Workspace::give_agent_images`]): given the 「Agent」 tab's body
+/// (the view [`set_companion`] made), it puts them in that panel's composer
+/// as if they were dropped or pasted there (M31, CM4a).
+pub fn set_agent_images(cx: &mut App, take: impl Fn(&AnyView, AgentImages, &mut App) + 'static) {
+    cx.default_global::<Pages>().agent_images = Some(Rc::new(take));
+}
+
+pub(crate) fn agent_images(cx: &App) -> Option<TakeImages> {
+    cx.try_global::<Pages>()?.agent_images.clone()
+}
+
+/// Registers pages drawn without the tools in the paper's corner (the
+/// timeline's bamboo, the tray with the outline's button, the incense
+/// stick): `bare` answers for the targets it knows. Only the module
+/// workbench (CW; its prototype has none) asks for it.
+pub fn add_page_without_corner_tools(cx: &mut App, bare: impl Fn(&Target) -> bool + 'static) {
+    cx.default_global::<Pages>()
+        .bare_corners
+        .push(Rc::new(bare));
+}
+
+/// Whether `target`'s page is drawn without the corner's tools
+/// ([`add_page_without_corner_tools`]).
+pub fn without_corner_tools(target: &Target, cx: &App) -> bool {
+    cx.try_global::<Pages>()
+        .is_some_and(|p| p.bare_corners.iter().any(|bare| bare(target)))
+}
+
 /// Registers the sea under every window (M24).
 pub fn set_backdrop(cx: &mut App, backdrop: Backdrop) {
     cx.default_global::<Pages>().backdrop = Some(backdrop);
@@ -671,6 +897,27 @@ pub(crate) fn make_first_run(
     Some(make(done, window, cx))
 }
 
+/// Registers `run` for a window whose bookshelf shows first with the first
+/// run over: when its first run ends, or as the window opens on a device that
+/// saw the first run already (or without one registered). The workspace may
+/// be in the middle of an update then: reach it through
+/// [`crate::workspace::with_workspace_in`].
+pub fn after_first_run(cx: &mut App, run: impl Fn(&mut Window, &mut App) + 'static) {
+    cx.default_global::<Pages>()
+        .after_first_run
+        .push(Rc::new(run));
+}
+
+pub(crate) fn first_run_over(window: &mut Window, cx: &mut App) {
+    let hooks = cx
+        .try_global::<Pages>()
+        .map(|pages| pages.after_first_run.clone())
+        .unwrap_or_default();
+    for hook in hooks {
+        hook(window, cx);
+    }
+}
+
 /// Registers the workspace tour.
 pub fn set_guide(cx: &mut App, guide: Guide) {
     cx.default_global::<Pages>().guide = Some(guide);
@@ -685,6 +932,22 @@ pub fn anchor(id: &'static str, el: impl gpui::IntoElement, cx: &App) -> gpui::A
     let el = el.into_any_element();
     match cx.try_global::<Pages>().and_then(|p| p.guide.as_ref()) {
         Some(guide) => (guide.anchor)(id, el),
+        None => el,
+    }
+}
+
+/// [`anchor`] for later: what marks an element as `id`, for a component
+/// that draws the element itself (one segment of a [`dr_ui::components::Segmented`]).
+pub fn anchor_with(
+    id: &'static str,
+    cx: &App,
+) -> impl FnOnce(gpui::AnyElement) -> gpui::AnyElement + 'static {
+    let mark = cx
+        .try_global::<Pages>()
+        .and_then(|p| p.guide.as_ref())
+        .map(|guide| guide.anchor.clone());
+    move |el| match mark {
+        Some(mark) => mark(id, el),
         None => el,
     }
 }

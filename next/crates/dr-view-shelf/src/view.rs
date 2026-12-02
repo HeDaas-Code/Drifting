@@ -4,14 +4,14 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dr_i18n::keys;
+use dr_i18n::{Locale, keys};
 use dr_shell::actions::{Dismiss, ToggleNotifications};
 use dr_shell::strings::{tf, tp};
 use dr_shell::{Services, Settings, Workspace, t};
 use dr_ui::{
     Theme,
     components::{
-        Button, Dialog, IconButton, PanelIconButton,
+        Button, Choice, Dialog, IconButton, PanelIconButton, Select,
         overlay::{self},
     },
     fonts::Role,
@@ -62,6 +62,9 @@ actions!(
         /// Imports a `.driftingtemplate` into the library's saved templates
         /// (M41, `dr-view-transfer`, handles it; All Projects only has the entry).
         ImportTemplate,
+        /// Imports a `.driftingmodule` into my modules (CM3,
+        /// `dr-view-transfer` handles it; All Projects only has the entry).
+        ImportModule,
         /// Imports a Drifting 0.1 library (M10, `dr-view-import`, handles it
         /// with `cx.on_action`; the bookshelf only has the entry).
         ImportLegacyLibrary,
@@ -86,6 +89,15 @@ pub struct ExportBook {
 #[action(namespace = shelf, no_json)]
 pub struct ExportTemplate {
     pub template: String,
+}
+
+/// Exports module `module` of mine as a `.driftingmodule` (CM3,
+/// `dr-view-transfer` handles it with `cx.on_action`; the module's hover
+/// card on All Projects only has the entry).
+#[derive(Clone, Debug, PartialEq, Eq, gpui::Action)]
+#[action(namespace = shelf, no_json)]
+pub struct ExportModule {
+    pub module: String,
 }
 
 /// The rail's width (`.pp__frame`'s first column).
@@ -113,6 +125,8 @@ pub enum ShelfDialog {
     Purge(String),
     /// Deleting a saved project template for good.
     DeleteTemplate(String),
+    /// Deleting a module of mine for good (CM3).
+    DeleteModule(String),
 }
 
 enum DialogState {
@@ -132,6 +146,9 @@ enum DialogState {
     },
     DeleteTemplate {
         template: ProjectTemplateSummary,
+    },
+    DeleteModule {
+        module: dr_workspace::commands::v3::custom_module::ModuleSummary,
     },
 }
 
@@ -339,6 +356,7 @@ impl Shelf {
             DialogState::DeleteTemplate { template } => {
                 ShelfDialog::DeleteTemplate(template.id.clone())
             }
+            DialogState::DeleteModule { module } => ShelfDialog::DeleteModule(module.id.clone()),
         })
     }
 
@@ -397,7 +415,9 @@ impl Shelf {
             }
         }));
         self._store_events = Some(lib.library().subscribe(move |event| {
-            if is_template_store_event(event) {
+            if is_template_store_event(event)
+                || dr_workspace::commands::v3::custom_module::is_my_module_store_event(event)
+            {
                 let _ = tx.unbounded_send(());
             }
         }));
@@ -644,8 +664,8 @@ impl Shelf {
                         log::warn!("the project template could not be opened for editing: {error}");
                         // Said at the window's foot, as the shell says a step
                         // that did not go through (the hover card is gone).
-                        let text = t(cx, keys::common::SAVE_FAILED);
-                        shelf.ws.update(cx, |ws, cx| ws.toast(text, cx)).ok();
+                        let text = t(cx, keys::project_templates::OPEN_FAILED);
+                        shelf.ws.update(cx, |ws, cx| ws.toast_error(text, cx)).ok();
                     }
                 }
                 cx.notify();
@@ -702,6 +722,102 @@ impl Shelf {
                     }
                     Err(error) => {
                         log::warn!("the project template could not be deleted: {error}");
+                        shelf.error = Some(keys::mobile_workspace::project_actions::DELETE_FAILED);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The window's workspace.
+    pub fn workspace(&self) -> WeakEntity<Workspace> {
+        self.ws.clone()
+    }
+
+    /// 编辑 a module of mine (CM3): All Projects gives way to the project the
+    /// window has open (without one, the most recently changed), and the
+    /// module's workbench opens there as a pill.
+    pub fn edit_module(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Ok(id) = id.parse::<dr_model::id::CustomModuleId>() else {
+            return;
+        };
+        self.menu_open = false;
+        let first = self
+            .data
+            .as_ref()
+            .and_then(|d| d.books.first())
+            .map(|b| b.id.clone());
+        self.ws
+            .update(cx, |ws, cx| {
+                let book = if ws.book_id.is_empty() {
+                    first
+                } else {
+                    Some(ws.book_id.clone())
+                };
+                let Some(book) = book else {
+                    log::warn!("a module's workbench needs a project to open in");
+                    return;
+                };
+                ws.open_book(&book, window, cx);
+                ws.open(
+                    dr_shell::nav::Target::Module(id),
+                    dr_shell::nav::Open::KEEP,
+                    cx,
+                );
+            })
+            .ok();
+    }
+
+    /// Asks before deleting a module of mine for good (as a saved template).
+    pub fn ask_delete_module(
+        &mut self,
+        module: dr_workspace::commands::v3::custom_module::ModuleSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialog = Some(DialogState::DeleteModule { module });
+        self.error = None;
+        self.menu_open = false;
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// Deletes the module of the open question for good
+    /// (`custom_module.remove`): the projects using it keep their copies and
+    /// stop following it (§16 item 4).
+    pub fn confirm_delete_module(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(DialogState::DeleteModule { module }) = &self.dialog else {
+            return;
+        };
+        if self.releasing || dr_shell::release::is_releasing(cx) || self.busy {
+            return;
+        }
+        let Some(lib) = self.lib.clone() else {
+            return;
+        };
+        let id = module.id.clone();
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let lib = self.jobs.enter(lib);
+        cx.spawn_in(window, async move |this, cx| {
+            use dr_workspace::commands::v3::custom_module::{CustomModuleRemove, IdIn};
+            let result = cx
+                .background_executor()
+                .spawn(async move { lib.run::<CustomModuleRemove>(&Actor::User, IdIn { id }) })
+                .await;
+            this.update_in(cx, |shelf, window, cx| {
+                shelf.busy = false;
+                match result {
+                    Ok(_) => {
+                        shelf.stale = true;
+                        shelf.close_dialog(window, cx);
+                    }
+                    Err(error) => {
+                        log::warn!("the module could not be deleted: {error}");
                         shelf.error = Some(keys::mobile_workspace::project_actions::DELETE_FAILED);
                     }
                 }
@@ -1067,6 +1183,9 @@ fn rail(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> AnyE
         .data
         .as_ref()
         .and_then(|d| render_rail_templates(&d.templates, shelf.press_taken.clone(), window, cx));
+    let my_modules = shelf.data.clone().and_then(|d| {
+        crate::modules::render_rail_modules(&d.modules, shelf.press_taken.clone(), window, cx)
+    });
     let entity = cx.entity();
     let deleted = {
         let entity = entity.clone();
@@ -1103,12 +1222,13 @@ fn rail(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> AnyE
                 .child(library),
         )
         .children(my_templates)
+        .children(my_modules)
         .child(div().flex_1())
         .child(rail_cell(
             "shelf-import-book",
             Icon::ArrowIn,
             t(cx, keys::all_projects::IMPORT),
-            Some(".driftingproject".into()),
+            RailMeta::Subtitle(".driftingproject"),
             t(cx, keys::all_projects::IMPORT_FILE),
             |_, window, cx| window.dispatch_action(Box::new(ImportBook), cx),
             window,
@@ -1121,9 +1241,23 @@ fn rail(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> AnyE
                     "shelf-import-template",
                     Icon::ArrowIn,
                     t(cx, keys::all_projects::IMPORT_TEMPLATE),
-                    Some(".driftingtemplate".into()),
+                    RailMeta::Subtitle(".driftingtemplate"),
                     t(cx, keys::all_projects::IMPORT_TEMPLATE_FILE),
                     |_, window, cx| window.dispatch_action(Box::new(ImportTemplate), cx),
+                    window,
+                    cx,
+                )),
+        )
+        .child(
+            div()
+                .debug_selector(|| "shelf-import-module".into())
+                .child(rail_cell(
+                    "shelf-import-module",
+                    Icon::ArrowIn,
+                    t(cx, keys::module_bench::IMPORT_MODULE),
+                    RailMeta::Subtitle(".driftingmodule"),
+                    t(cx, keys::module_bench::IMPORT_MODULE_FILE),
+                    |_, window, cx| window.dispatch_action(Box::new(ImportModule), cx),
                     window,
                     cx,
                 )),
@@ -1132,7 +1266,7 @@ fn rail(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> AnyE
             "shelf-import-library",
             Icon::GateIn,
             t(cx, keys::user_menu::IMPORT),
-            Some("Drifting 0.1".into()),
+            RailMeta::Subtitle("Drifting 0.1"),
             t(cx, keys::user_menu::IMPORT),
             |_, window, cx| window.dispatch_action(Box::new(ImportLegacyLibrary), cx),
             window,
@@ -1142,14 +1276,50 @@ fn rail(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> AnyE
             "shelf-deleted",
             Icon::Trash,
             t(cx, keys::project_picker::desk::TRASH_ENTRY),
-            (trashed > 0).then(|| grouped(trashed as u64, locale).into()),
+            RailMeta::Count((trashed > 0).then(|| grouped(trashed as u64, locale).into())),
             t(cx, keys::project_picker::desk::TRASH_ENTRY),
             deleted,
             window,
             cx,
         ))
+        .child(rail_language(window, cx))
         .child(rail_foot(shelf, window, cx))
         .into_any_element()
+}
+
+/// Smoke #2: standalone interface language selector in the All Projects rail
+/// (extracted out of the shelf account menu).
+fn rail_language(window: &mut Window, cx: &mut App) -> AnyElement {
+    let p = Theme::of(window, cx).palette;
+    let current = Settings::locale(cx);
+    let selected = Locale::ALL.iter().position(|l| *l == current).unwrap_or(0);
+    let choices: Vec<Choice> = Locale::ALL
+        .iter()
+        .map(|l| Choice::plain(l.native_name()))
+        .collect();
+    div()
+        .mt(px(4.0))
+        .px(px(6.0))
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .child(dr_ui::sand::icon(Icon::Wen, 15.0, p.muted().solid()))
+        .child(div().flex_1().min_w_0().child(
+            Select::new("shelf-language", choices, selected).on_change(|i, _, cx| {
+                let code = Locale::ALL[i.min(Locale::ALL.len() - 1)].code();
+                Settings::update(cx, |f| {
+                    f.set(dr_shell::settings::registry::UI_LOCALE, code.into(), None)
+                        .ok()
+                });
+            }),
+        ))
+        .into_any_element()
+}
+
+enum RailMeta {
+    Subtitle(&'static str),
+    Count(Option<SharedString>),
 }
 
 /// One of the rail's cells: no wash; under the pointer a ring of glass.
@@ -1158,7 +1328,7 @@ fn rail_cell(
     id: &'static str,
     icon: Icon,
     label: SharedString,
-    meta: Option<SharedString>,
+    meta: RailMeta,
     name: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -1193,37 +1363,41 @@ fn rail_cell(
     .group_hover(group, move |st| st.text_color(p.ink(1).solid()))
     .on_click(on_click)
     .child(dr_ui::sand::icon(icon, 16.0, p.muted().solid()))
-    .child(
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .items_baseline()
-            .gap_x(px(10.0))
-            .gap_y(px(2.0))
-            // The name keeps its words whole: what follows it (a file's
-            // kind, a count) moves to the next line when there is no room.
-            .child(
-                div()
-                    .flex_grow(1.0)
-                    .flex_shrink_0()
-                    .font_role(Role::Ui)
-                    .type_px(s.body, 20.0)
-                    .child(label),
-            )
-            .when_some(meta, |el, meta| {
-                el.child(
-                    div()
-                        .flex_none()
-                        .font_role(Role::Index)
-                        .type_px(s.caption, s.caption)
-                        .text_color(p.muted().solid())
-                        .child(meta),
+    .child({
+        let row = div().flex_1().min_w_0();
+        let label = div().font_role(Role::Ui).type_px(s.body, 20.0).child(label);
+        let detail = div()
+            .flex_none()
+            .font_role(Role::Index)
+            .type_px(s.caption, s.caption)
+            .text_color(p.muted().solid());
+        match meta {
+            RailMeta::Subtitle(suffix) => row
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    label
+                        .truncate()
+                        .debug_selector(move || format!("{id}-label")),
                 )
-            }),
-    )
+                .child(
+                    detail
+                        .truncate()
+                        .debug_selector(move || format!("{id}-suffix"))
+                        .child(suffix),
+                ),
+            RailMeta::Count(count) => row
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_baseline()
+                .gap_x(px(10.0))
+                .gap_y(px(2.0))
+                .child(label.flex_grow(1.0).flex_shrink_0())
+                .when_some(count, |el, count| el.child(detail.child(count))),
+        }
+    })
     .into_any_element()
 }
 
@@ -1234,6 +1408,7 @@ fn rail_foot(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) ->
     let p = theme.palette;
     let s = theme.scale;
     let name = dr_shell::account::display_name(cx);
+    let status_line = dr_shell::account::status_line(cx);
     let open = shelf.menu_open;
     let entity = cx.entity();
     let avatar = dr_shell::account::avatar(24.0, window, cx);
@@ -1263,13 +1438,32 @@ fn rail_foot(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) ->
     .child(avatar)
     .child(
         div()
+            .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .font_role(Role::Ui)
-            .type_px(s.body, s.body * 1.3)
-            .text_color(p.ink(1).solid())
-            .truncate()
-            .child(name),
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .font_role(Role::Ui)
+                    .type_px(s.body, s.body * 1.3)
+                    .text_color(p.ink(1).solid())
+                    .truncate()
+                    .child(name),
+            )
+            .when_some(status_line, |el, line| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .font_role(Role::Index)
+                        .type_px(s.caption, s.line_caption)
+                        .text_color(p.muted().solid())
+                        .truncate()
+                        .child(line),
+                )
+            }),
     );
     let notifications_open = shelf
         .ws
@@ -1293,6 +1487,10 @@ fn rail_foot(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) ->
                         .on_click(|_, window, cx| {
                             window.dispatch_action(Box::new(ToggleNotifications), cx)
                         }),
+                )
+                .when(
+                    dr_shell::notifications::Notifications::has_pinned(cx),
+                    |el| el.child(dr_shell::sync::bell_danger_seal(*p)),
                 ),
         )
         .into_any_element()
@@ -1347,6 +1545,8 @@ fn books(
         None => Vec::new(),
     };
     let ready = shelf.data.is_some();
+    let preparing_samples = first_run::is_preparing_samples(cx);
+    let s = Theme::of(window, cx).scale;
     // A year of writing days over the book-enabled projects, every book together;
     // the book under the pointer alone, in its colour. Projects with `成书` off
     // neither contribute cells nor focus the heatmap.
@@ -1413,9 +1613,9 @@ fn books(
                 Sea::of(window, cx).press(e.position, 1.2, window);
             }
         })
-        // A double click on the empty desk starts a new book.
+        // A double click on the empty desk starts a new book (not while seeding samples).
         .on_click(move |e, window, cx| {
-            if e.click_count() == 2 {
+            if e.click_count() == 2 && !first_run::is_preparing_samples(cx) {
                 entity.update(cx, |shelf, cx| shelf.start_create(window, cx));
             }
         })
@@ -1432,13 +1632,35 @@ fn books(
                 .flex_col()
                 .children(heat)
                 .when(ready, |el| {
-                    el.child(
+                    let empty_preparing = preparing_samples && cards.is_empty();
+                    el.when(empty_preparing, |el| {
+                        el.child(
+                            div()
+                                .id("shelf-preparing-samples")
+                                .py(px(24.0))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap(px(10.0))
+                                .font_role(Role::Ui)
+                                .type_px(s.secondary, s.line_body)
+                                .text_color(p.muted().solid())
+                                .child(dr_ui::sand::icon(Icon::Rotate, 15.0, p.accent.solid()))
+                                .child(t(cx, keys::shell_ui::PREPARING_SAMPLES)),
+                        )
+                    })
+                    .child(
                         div()
                             .grid()
                             .grid_cols(if wide { 2 } else { 1 })
                             .gap(px(14.0))
                             .children(cards)
-                            .child(new_card(shelf.press_taken.clone(), window, cx)),
+                            .child(new_card(
+                                shelf.press_taken.clone(),
+                                preparing_samples,
+                                window,
+                                cx,
+                            )),
                     )
                     // At the foot, below the books however many: the round
                     // button that turns every cover to the next style.
@@ -1977,7 +2199,12 @@ fn card(
 
 /// The last place in the grid: a cross and a line; only the pointer brings
 /// its ring of glass.
-fn new_card(taken: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Shelf>) -> AnyElement {
+fn new_card(
+    taken: Rc<Cell<bool>>,
+    disabled: bool,
+    window: &mut Window,
+    cx: &mut Context<Shelf>,
+) -> AnyElement {
     let theme = Theme::of(window, cx);
     let p = theme.palette;
     let s = theme.scale;
@@ -1997,6 +2224,7 @@ fn new_card(taken: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Shelf>)
         )
     }
     .on_mouse_down(gpui::MouseButton::Left, move |_, _, _| taken.set(true))
+    .debug_selector(|| "shelf-new-card".into())
     .group("shelf-new")
     .min_h(px(CARD_MIN_H))
     .p(px(12.0))
@@ -2005,28 +2233,29 @@ fn new_card(taken: Rc<Cell<bool>>, window: &mut Window, cx: &mut Context<Shelf>)
     .items_center()
     .justify_center()
     .gap(px(10.0))
-    .cursor_pointer()
+    .when(disabled, |el| el.opacity(0.45))
+    .when(!disabled, |el| {
+        el.cursor_pointer()
+            .group_hover("shelf-new", move |st| st.text_color(p.ink(1).solid()))
+            .on_click(move |_, window, cx| {
+                cx.stop_propagation();
+                entity.update(cx, |shelf, cx| shelf.start_create(window, cx));
+            })
+    })
     .role(gpui::Role::Button)
     .aria_label(t(cx, keys::all_projects::NEW_PROJECT))
     .text_color(p.ink(3).solid())
-    .group_hover("shelf-new", move |st| st.text_color(p.ink(1).solid()))
-    .on_click(move |_, window, cx| {
-        cx.stop_propagation();
-        entity.update(cx, |shelf, cx| shelf.start_create(window, cx));
-    })
-    .child(dr_ui::sand::icon(Icon::Plus, 22.0, p.ink(3).solid()))
     .child(
         div()
-            .font_role(Role::Ui)
-            .type_px(s.body, s.line_body)
-            .child(t(cx, keys::all_projects::NEW_PROJECT)),
+            .debug_selector(|| "shelf-new-plus".into())
+            .child(dr_ui::sand::icon(Icon::Plus, 22.0, p.ink(3).solid())),
     )
     .child(
         div()
-            .font_role(Role::Index)
-            .type_px(s.caption, s.caption)
-            .text_color(p.ink(4).solid())
-            .child(t(cx, keys::project_picker::desk::NEW_CARD_SUB)),
+            .debug_selector(|| "shelf-new-label".into())
+            .font_role(Role::Ui)
+            .type_px(s.body, s.line_body)
+            .child(t(cx, keys::all_projects::NEW_PROJECT)),
     );
     if sea_on {
         // Only what the water brings: no line at rest.
@@ -2135,6 +2364,13 @@ fn dialog(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> An
             close,
             cx,
         ),
+        DialogState::DeleteModule { module } => crate::modules::render_delete_module_dialog(
+            module,
+            busy,
+            error.map(IntoElement::into_any_element),
+            close,
+            cx,
+        ),
         DialogState::Trash { book } => {
             let confirm = entity.clone();
             let body = if book.has_book {
@@ -2166,6 +2402,11 @@ fn dialog(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> An
                     )],
                 )
             };
+            let note = if dr_shell::account::is_signed_in(cx) {
+                t(cx, keys::shell_ui::HOSTED_TRASH_NOTE)
+            } else {
+                t(cx, keys::project_picker::trash::LOCAL_NOTE)
+            };
             Dialog::new(
                 "shelf-trash",
                 tf(
@@ -2175,11 +2416,7 @@ fn dialog(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> An
                 ),
             )
             .body(div().child(body))
-            .body(
-                div()
-                    .text_color(p.muted().solid())
-                    .child(t(cx, keys::project_picker::trash::LOCAL_NOTE)),
-            )
+            .body(div().text_color(p.muted().solid()).child(note))
             .when_some(error, |d, e| d.status(e))
             .action(
                 Button::new("shelf-trash-cancel", t(cx, keys::common::CANCEL))
@@ -2322,6 +2559,11 @@ fn dialog(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> An
                 let step_back = step_back.clone();
                 move |_: &ClickEvent, window: &mut Window, cx: &mut App| step_back(window, cx)
             };
+            let purge_body = if dr_shell::account::is_signed_in(cx) {
+                t(cx, keys::shell_ui::HOSTED_PURGE_NOTE)
+            } else {
+                t(cx, keys::project_picker::trash::PERMANENT_BODY)
+            };
             Dialog::new(
                 "shelf-purge",
                 tf(
@@ -2330,7 +2572,7 @@ fn dialog(shelf: &mut Shelf, window: &mut Window, cx: &mut Context<Shelf>) -> An
                     &[("name", &book.name)],
                 ),
             )
-            .body(div().child(t(cx, keys::project_picker::trash::PERMANENT_BODY)))
+            .body(div().child(purge_body))
             .when_some(error, |d, e| d.status(e))
             .action(
                 Button::new("shelf-purge-cancel", t(cx, keys::common::CANCEL))

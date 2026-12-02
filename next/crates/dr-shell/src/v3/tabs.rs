@@ -14,13 +14,21 @@ use crate::{
 use dr_i18n::keys;
 use dr_ui::{
     Theme,
-    components::{DraggedPill, Pill, SandCell, overlay},
+    components::{
+        DraggedPill, Pill, SandCell,
+        hover_card::{SidebarCard, SidebarCards},
+        overlay,
+    },
     fonts::Role,
     style::DrStyled,
 };
-use dr_workspace::{Actor, WsError, commands::v3::types::TabMount};
+use dr_workspace::{
+    Actor, WsError,
+    commands::v3::types::{ProjectTab, TabMount},
+};
 use gpui::{prelude::*, *};
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 /// Whether what `mount` is mounted on is not there now: the entry is in
 /// Recently Deleted, has both its switches off or is not in the book; the
@@ -56,6 +64,20 @@ pub fn mount_name(v: &BookV3, mount: &TabMount, cx: &App) -> SharedString {
             .map(|tv| SharedString::from(tv.name.clone()))
             .unwrap_or_else(|| t(cx, keys::v3_tabs::VIEWS)),
         TabMount::Book => t(cx, keys::v3_tabs::BOOK),
+    }
+}
+
+/// What `tab` is called: [`mount_name`], or, once the entry it is mounted
+/// on was deleted for good, the title the Tab kept (`entry.purge`,
+/// `kernel-v5.md` §5: it keeps being called by it).
+pub fn tab_name(v: &BookV3, tab: &ProjectTab, cx: &App) -> SharedString {
+    match (&tab.mount, &tab.gone_title) {
+        (TabMount::Entry { entry }, Some(title))
+            if v.entry(entry).is_none() && !v.trashed_titles.contains_key(entry) =>
+        {
+            SharedString::from(title.clone())
+        }
+        _ => mount_name(v, &tab.mount, cx),
     }
 }
 
@@ -99,6 +121,7 @@ fn entry_row(
     id: &str,
     depth: usize,
     lead: Option<SharedString>,
+    cards: SidebarCards,
     drop: impl Fn(&EntryDrag, bool, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
@@ -114,9 +137,11 @@ fn entry_row(
     };
     let (mark, color) = host.book.mark(&target);
     let workspace = host.workspace.upgrade();
+    // A row just back from Recently Deleted flashes once (`trash`).
     let selected = workspace
         .as_ref()
-        .is_some_and(|ws| ws.read(cx).nav.is_selected(&target));
+        .is_some_and(|ws| ws.read(cx).nav.is_selected(&target))
+        || super::trash::flashing(id, window, cx);
     let open = target.clone();
     let weak = host.workspace.clone();
     let mut cell = SandCell::new(
@@ -153,13 +178,67 @@ fn entry_row(
                 .child(lead),
         );
     }
+    let words = v.entry_words(id);
+    let badges = super::unread_badges(&host.library, cx);
+    let unread = super::entry_or_subtree_badge(v, id, &badges);
+    if words > 0 || unread.is_some() {
+        let theme = Theme::of(window, cx);
+        let p = theme.palette;
+        let s = theme.scale;
+        cell = cell.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .when_some(unread, |el, kind| {
+                    let (glyph, tint, label_key) = match kind {
+                        super::UnreadBadge::Agent => ("A", p.accent, keys::v3_shell::AGENT_UNREAD),
+                        super::UnreadBadge::External => (
+                            "M",
+                            dr_ui::tokens::Rgb::hex(0x3b82f6),
+                            keys::v3_shell::EXTERNAL_UNREAD,
+                        ),
+                    };
+                    let badge_label = t(cx, label_key);
+                    el.child(
+                        div()
+                            .id(SharedString::from(format!("v3-tab-{scope}-unread-{id}")))
+                            .role(gpui::Role::Label)
+                            .aria_label(badge_label.clone())
+                            .tooltip(dr_ui::components::tooltip::tooltip(badge_label))
+                            .px(px(4.0))
+                            .rounded(px(3.0))
+                            .bg(tint.alpha(0.16))
+                            .text_color(tint.solid())
+                            .font_role(Role::Index)
+                            .type_px(10.0, 13.0)
+                            .child(glyph),
+                    )
+                })
+                .when(words > 0, |el| {
+                    el.child(
+                        div()
+                            .font_role(Role::Index)
+                            .type_px(s.caption, s.line_caption)
+                            .text_color(p.ink(4).solid())
+                            .child(super::format_short_words(words)),
+                    )
+                }),
+        );
+    }
+    let muted_row = v.is_resting_or_discarded(id);
     let cell = match workspace {
-        Some(ws) => crate::workspace::page_hover_card(
+        Some(ws) => crate::workspace::sidebar_page_hover_card(
             format!("v3-tab-{scope}-card-{id}"),
             cell,
             &target,
             &ws,
-            Default::default(),
+            None,
+            SidebarCard {
+                cards,
+                on_pointer_open: None,
+            },
             cx,
         ),
         None => cell.into_any_element(),
@@ -181,6 +260,7 @@ fn entry_row(
         .id(SharedString::from(format!("v3-tab-{scope}-row-{id}")))
         .relative()
         .w_full()
+        .when(muted_row, |el| el.opacity(0.60))
         .pl(px(depth.min(20) as f32 * 14.0))
         .on_drag(
             EntryDrag::new(page.clone(), id, title),
@@ -249,6 +329,18 @@ pub fn move_beside(
     onto: &str,
     after: bool,
 ) -> Result<(), WsError> {
+    let input = move_beside_input(lib, book, moving, onto, after)?;
+    lib.call(&Actor::User, "entry.move", input)?;
+    Ok(())
+}
+
+pub(super) fn move_beside_input(
+    lib: &dr_workspace::Workspace,
+    book: &str,
+    moving: &str,
+    onto: &str,
+    after: bool,
+) -> Result<Value, WsError> {
     let list: Vec<dr_workspace::commands::v3::types::Entry> = serde_json::from_value(
         lib.call(
             &Actor::User,
@@ -275,12 +367,7 @@ pub fn move_beside(
         .position(|id| id == onto)
         .ok_or_else(|| WsError::Invalid("the drop target is no longer a sibling".into()))?
         + usize::from(after);
-    lib.call(
-        &Actor::User,
-        "entry.move",
-        json!({ "book": book, "id": moving, "parent": parent, "index": index }),
-    )?;
-    Ok(())
+    Ok(json!({ "book": book, "id": moving, "parent": parent, "index": index }))
 }
 
 /// Drops `moving` before or after `onto` in a Tab mounted on the book: the
@@ -316,13 +403,23 @@ fn scroll_list(id: &str) -> Stateful<Div> {
         .gap(px(2.0))
 }
 
+/// The fold of the book Tab's 「最近删除」: whether it is open, and which of
+/// its rows are opened to what went in with them.
+struct BookTrash {
+    open: bool,
+    unfolded: std::collections::BTreeSet<String>,
+}
+
 /// A Tab mounted on the book: the book sequence, one entry a row (the App
-/// numbers nothing). Dragging is a drop in 「全部」 ([`drop_in_book`]).
+/// numbers nothing). Dragging is a drop in 「全部」 ([`drop_in_book`]). Its
+/// last section is 「最近删除」 with what had prose in the book.
 pub fn book_list(host: &PageViewHost, window: &mut Window, cx: &mut App) -> AnyElement {
     let Some(v) = host.book.v3() else {
         return div().into_any_element();
     };
     let order = v.book_entries();
+    let cards = window.use_keyed_state("book-sidebar-cards", cx, |_, _| SidebarCards::default());
+    let cards = cards.read(cx).clone();
     let mut list = scroll_list("v3-tab-book");
     for id in &order {
         let host_ = host.clone();
@@ -333,10 +430,65 @@ pub fn book_list(host: &PageViewHost, window: &mut Window, cx: &mut App) -> AnyE
             id,
             0,
             None,
+            cards.clone(),
             move |drag, after, _, cx| drop_in_book(&host_, &drag.entry, &onto, after, cx),
             window,
             cx,
         ));
+    }
+    let fold = window.use_keyed_state("book-sidebar-trash", cx, |_, _| BookTrash {
+        open: true,
+        unfolded: Default::default(),
+    });
+    let (open, unfolded) = {
+        let f = fold.read(cx);
+        (f.open, f.unfolded.clone())
+    };
+    if let Some((count, rows)) = super::trash::section(v, &TabMount::Book, &unfolded) {
+        let toggle = fold.clone();
+        let empty_host = host.clone();
+        list = list.child(super::trash::head_with_empty(
+            "book",
+            count,
+            open,
+            move |_, cx| {
+                toggle.update(cx, |f, cx| {
+                    f.open = !f.open;
+                    cx.notify();
+                })
+            },
+            Some(Rc::new(move |_, cx| {
+                super::trash::purge_mount(&empty_host, &TabMount::Book, cx);
+            })),
+            window,
+            cx,
+        ));
+        if open {
+            let folder = fold.clone();
+            let hooks = super::trash::RowHooks {
+                fold: Rc::new(move |id: &str, cx: &mut App| {
+                    folder.update(cx, |f, cx| {
+                        if !f.unfolded.remove(id) {
+                            f.unfolded.insert(id.to_owned());
+                        }
+                        cx.notify();
+                    })
+                }),
+                restored: Rc::new(|_: &str, _: &mut App| {}),
+            };
+            for row in &rows {
+                list = list.child(super::trash::row(
+                    host,
+                    "book",
+                    row,
+                    unfolded.contains(&row.id),
+                    cards.clone(),
+                    hooks.clone(),
+                    window,
+                    cx,
+                ));
+            }
+        }
     }
     list.into_any_element()
 }

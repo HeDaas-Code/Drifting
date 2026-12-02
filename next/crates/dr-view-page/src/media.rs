@@ -666,7 +666,7 @@ impl MediaModule {
                         &[("error", &names.join("、"))],
                     );
                     if let Some(ws) = v.host.page.workspace.upgrade() {
-                        ws.update(cx, |ws, cx| ws.toast(text, cx));
+                        ws.update(cx, |ws, cx| ws.toast_error(text, cx));
                     }
                 }
                 let ids: Vec<String> = report.imported.into_iter().map(|i| i.material).collect();
@@ -1850,7 +1850,9 @@ impl MediaModule {
             GlassKind::Surface,
             Mode::default(),
             false,
-            Spec::new(Tone::Clear, (g::PILL_HEIGHT + 2.0 * g::TRAY_PADDING) / 2.0).filled(p.page),
+            Spec::new(Tone::Clear, (g::PILL_HEIGHT + 2.0 * g::TRAY_PADDING) / 2.0)
+                .filled(p.page)
+                .ground(glass::Ground::Uneven),
             window,
             cx,
         )
@@ -2394,6 +2396,13 @@ fn load_module_state(
     let mut meta = HashMap::new();
     for aid in needed {
         if let Some((a, trashed_folders, is_live)) = raw_map.get(&aid) {
+            if a.kind != AssetKind::Pdf
+                && let Err(e) = dr_view_material::import::make_missing_copies(store, &aid)
+            {
+                // A HEIC, HEIF or AVIF without copies that the system cannot
+                // decode here: shown as any image that cannot be decoded.
+                log::info!("media: {aid}: no display copy or thumbnail: {e}");
+            }
             let thumb = best_thumb_path(store, &aid);
             let display = if a.kind == AssetKind::Pdf {
                 thumb.clone()

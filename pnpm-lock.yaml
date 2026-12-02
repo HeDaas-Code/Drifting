@@ -8,13 +8,18 @@ overrides:
   tar: ^7.5.4
   esbuild: ^0.25.0
   tmp@<=0.2.3: '>=0.2.4'
-  prosemirror-model: 1.25.7
+  prosemirror-model: 1.25.13
+  cross-spawn@>=7.0.0 <7.1.0: 7.1.0
+  ws@>=7.0.0 <7.5.14: 7.5.14
+  ws@>=8.0.0 <8.23.0: 8.23.0
   '@xmldom/xmldom@<0.8.15': 0.8.15
   js-yaml@>=4.0.0 <4.3.2: 4.3.2
   brace-expansion@<1.1.20: 1.1.20
   brace-expansion@>=5.0.0 <5.0.12: 5.0.12
   '@tiptap/extension-bubble-menu': 3.30.5
   '@tiptap/extension-floating-menu': 3.30.5
+
+packageExtensionsChecksum: sha256-d+Bop9Z2S2nqDWh2saEkWdsBkyO3KekHnDkaOJqQY7Q=
 
 patchedDependencies:
   '@tiptap/y-tiptap@3.0.8':
@@ -63,7 +68,7 @@ importers:
         version: 3.30.5(@tiptap/pm@3.30.5)
       '@tiptap/extension-collaboration':
         specifier: ^3.30.5
-        version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)(@tiptap/y-tiptap@3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32))(yjs@13.6.32)
+        version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)(@tiptap/y-tiptap@3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32))(yjs@13.6.32)
       '@tiptap/extension-highlight':
         specifier: ^3.30.5
         version: 3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))
@@ -99,7 +104,7 @@ importers:
         version: 3.30.5(@floating-ui/dom@1.8.0)(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)
       '@tiptap/y-tiptap':
         specifier: ^3.0.7
-        version: 3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)
+        version: 3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)
       axios:
         specifier: ^1.21.0
         version: 1.21.0
@@ -162,13 +167,10 @@ importers:
         version: 5.1.16
       openai:
         specifier: ^6.39.0
-        version: 6.49.0(ws@8.21.3)(zod@4.6.7)
+        version: 6.49.0(zod@4.6.7)
       pdfjs-dist:
         specifier: ^6.2.108
         version: 6.2.108
-      pinyin-pro:
-        specifier: ^3.29.3
-        version: 3.29.3
       react:
         specifier: ^19.2.3
         version: 19.2.8
@@ -179,8 +181,8 @@ importers:
         specifier: ^16.0.0
         version: 16.6.6(i18next@25.10.10(typescript@5.9.3))(react-dom@19.2.8(react@19.2.8))(react@19.2.8)(typescript@5.9.3)
       react-router-dom:
-        specifier: ^7.13.0
-        version: 7.18.2(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+        specifier: ^7.18.5
+        version: 7.18.7(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
       react-use-measure:
         specifier: ^2.1.7
         version: 2.1.7(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -195,7 +197,7 @@ importers:
         version: 1.2.1
       y-prosemirror:
         specifier: ^1.3.7
-        version: 1.3.7(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)
+        version: 1.3.7(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)
       y-protocols:
         specifier: ^1.0.7
         version: 1.0.7(yjs@13.6.32)
@@ -1493,7 +1495,7 @@ packages:
     resolution: {integrity: sha512-+kndlSuoUK9sKVRuxbAHXNrbDvyydnG/Y0NFU9XXqaSkI9IRcrjpOf1RGd7NrC9jJXquDqZS96wOQf6eUpP9Dg==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
     peerDependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: ^1.2.3
       prosemirror-view: ^1.9.10
       y-protocols: ^1.0.1
@@ -1941,8 +1943,8 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  cross-spawn@7.0.6:
-    resolution: {integrity: sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==}
+  cross-spawn@7.1.0:
+    resolution: {integrity: sha512-/PHUIV1x/hZLpJN8KmyV2aYkT8pll4RjQ59TmhwkL/9B4HdOtlBQ2pos6iB2cfVRzpGHk3HXlRa8sdVYrPjIYw==}
     engines: {node: '>= 8'}
 
   cssesc@3.0.0:
@@ -3016,7 +3018,6 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      ws: ^8.18.0
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -3024,8 +3025,6 @@ packages:
       '@smithy/hash-node':
         optional: true
       '@smithy/signature-v4':
-        optional: true
-      ws:
         optional: true
       zod:
         optional: true
@@ -3107,9 +3106,6 @@ packages:
     resolution: {integrity: sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==}
     engines: {node: '>=12'}
 
-  pinyin-pro@3.29.3:
-    resolution: {integrity: sha512-+UU9bx6vfDw8amOJGHm0TE0rdQl8VPylsDWviQ5OOQ3e+on1xRP4OqDbiDuMT5OISgvfl/Y6ez1BBRaIP80GLQ==}
-
   pkce-challenge@5.0.1:
     resolution: {integrity: sha512-wQ0b/W4Fr01qtpHlqSqspcj3EhBvimsdh0KlHhH8HRZnMsEa0ea2fTULOXOS9ccQr3om+GcGRk4e+isrZWV8qQ==}
     engines: {node: '>=16.20.0'}
@@ -3157,8 +3153,8 @@ packages:
   prosemirror-keymap@1.2.3:
     resolution: {integrity: sha512-4HucRlpiLd1IPQQXNqeo81BGtkY8Ai5smHhKW9jjPKRc2wQIxksg7Hl1tTI2IfT2B/LgX6bfYvXxEpJl7aKYKw==}
 
-  prosemirror-model@1.25.7:
-    resolution: {integrity: sha512-A79aN8QEFUwI6cax8Yq4Rpcx1TJZ3Kagn+ii7qLo4/V8H3mMiHrhFyhTyHHvpSnOgMPpWiDGSwM3etwrxE50ug==}
+  prosemirror-model@1.25.13:
+    resolution: {integrity: sha512-MlDMWGjYXaYOeCiO17jcybntCOzPnN+97U0809ke2QsgPtxW3n5/sD6ZKyJONUgMw1iP93ohZTjeKjnRJ7L6kQ==}
 
   prosemirror-schema-list@1.5.1:
     resolution: {integrity: sha512-927lFx/uwyQaGwJxLWCZRkjXG0p48KpMj6ueoYiu4JX05GGuGcgzAy62dfiV8eFZftgyBUvLx76RsMe20fJl+Q==}
@@ -3228,20 +3224,23 @@ packages:
     resolution: {integrity: sha512-QgT5//D3jfjJb6Gsjxv0Slpj23ip+HtOpnNgnb2S5zU3CB26G/IDPGoy4RJB42wzFE46DRsstbW6tKHoKbhAxw==}
     engines: {node: '>=0.10.0'}
 
-  react-router-dom@7.18.2:
-    resolution: {integrity: sha512-AIKJ/jgGlFb3EbfCXk5Gzshiwt+l3mqbCrNjmEWMMjqQxNJ3svBa6bgzFyCC2Sw3RA0VWF1kg3uQf2OFhxb8hw==}
+  react-router-dom@7.18.7:
+    resolution: {integrity: sha512-EBWBKV1TjvScebAIvidowN0Bfh9Bg7p54IDBRVJkFXz0wBKTBblDNLxUvCewx/GdzTiC7VWV/MOjWqsLWEMygA==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
       react: '>=18'
       react-dom: '>=18'
 
-  react-router@7.18.2:
-    resolution: {integrity: sha512-aUVMjFm3GAPTTZL7oYr5E7ETiqfQCHRLH+B+5afnICvf0r7kkK4eR6SMuwbSTJw/7t+12khT/Kahij49fqOCIg==}
+  react-router@7.18.7:
+    resolution: {integrity: sha512-nXl672FFobymVY/Ywbo0DnlXV/+VXOB5pOslCeuVqoegwwL7sau2yASdyGoWHvPRxAoqUBrAiFZRdli4nT7Wow==}
     engines: {node: '>=20.0.0'}
     peerDependencies:
+      '@types/react': '>=18'
       react: '>=18'
       react-dom: '>=18'
     peerDependenciesMeta:
+      '@types/react':
+        optional: true
       react-dom:
         optional: true
 
@@ -3721,8 +3720,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@7.5.13:
-    resolution: {integrity: sha512-rsKI6xDBFVf4r/x8XyChGK04QR/XHroxs/jUcoWvtEZM8TPU/X/uIY9B1CsSzYws9ZJb/6bbBu7dPhFW00CAoA==}
+  ws@7.5.14:
+    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3733,8 +3732,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.21.3:
-    resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
+  ws@8.23.0:
+    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3760,7 +3759,7 @@ packages:
     resolution: {integrity: sha512-NpM99WSdD4Fx4if5xOMDpPtU3oAmTSjlzh5U4353ABbRHl1HtAFUx6HlebLZfyFxXN9jzKMDkVbcRjqOZVkYQg==}
     engines: {node: '>=16.0.0', npm: '>=8.0.0'}
     peerDependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: ^1.2.3
       prosemirror-view: ^1.9.10
       y-protocols: ^1.0.1
@@ -4190,7 +4189,7 @@ snapshots:
       ajv-formats: 3.0.1(ajv@8.20.0)
       content-type: 1.0.5
       cors: 2.8.6
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       express: 5.2.1
@@ -4619,11 +4618,11 @@ snapshots:
     dependencies:
       '@tiptap/core': 3.30.5(@tiptap/pm@3.30.5)
 
-  '@tiptap/extension-collaboration@3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)(@tiptap/y-tiptap@3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32))(yjs@13.6.32)':
+  '@tiptap/extension-collaboration@3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))(@tiptap/pm@3.30.5)(@tiptap/y-tiptap@3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32))(yjs@13.6.32)':
     dependencies:
       '@tiptap/core': 3.30.5(@tiptap/pm@3.30.5)
       '@tiptap/pm': 3.30.5
-      '@tiptap/y-tiptap': 3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)
+      '@tiptap/y-tiptap': 3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)
       yjs: 13.6.32
 
   '@tiptap/extension-document@3.30.5(@tiptap/core@3.30.5(@tiptap/pm@3.30.5))':
@@ -4728,7 +4727,7 @@ snapshots:
       prosemirror-history: 1.5.0
       prosemirror-inputrules: 1.5.1
       prosemirror-keymap: 1.2.3
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-schema-list: 1.5.1
       prosemirror-state: 1.4.4
       prosemirror-tables: 1.8.5
@@ -4785,10 +4784,10 @@ snapshots:
       '@tiptap/core': 3.30.5(@tiptap/pm@3.30.5)
       '@tiptap/pm': 3.30.5
 
-  '@tiptap/y-tiptap@3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)':
+  '@tiptap/y-tiptap@3.0.8(patch_hash=dd613364261cff55237e6569e8bcdbe3e865bfb631c1d96177df6b215db7ae84)(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32)':
     dependencies:
       lib0: 0.2.117
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-view: 1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c)
       y-protocols: 1.0.7(yjs@13.6.32)
@@ -5238,7 +5237,7 @@ snapshots:
   chrome-remote-interface@0.34.0:
     dependencies:
       commander: 2.11.0
-      ws: 7.5.13
+      ws: 7.5.14
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -5283,9 +5282,9 @@ snapshots:
   cross-env@10.1.0:
     dependencies:
       '@epic-web/invariant': 1.0.0
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
 
-  cross-spawn@7.0.6:
+  cross-spawn@7.1.0:
     dependencies:
       path-key: 3.1.1
       shebang-command: 2.0.0
@@ -5624,7 +5623,7 @@ snapshots:
       '@types/estree': 1.0.9
       ajv: 6.15.0
       chalk: 4.1.2
-      cross-spawn: 7.0.6
+      cross-spawn: 7.1.0
       debug: 4.4.3
       escape-string-regexp: 4.0.0
       eslint-scope: 8.4.0
@@ -6350,10 +6349,13 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  openai@6.49.0(ws@8.21.3)(zod@4.6.7):
+  openai@6.49.0(zod@4.6.7):
     optionalDependencies:
-      ws: 8.21.3
+      ws: 8.23.0
       zod: 4.6.7
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   option@0.2.4: {}
 
@@ -6442,8 +6444,6 @@ snapshots:
 
   picomatch@4.0.7: {}
 
-  pinyin-pro@3.29.3: {}
-
   pkce-challenge@5.0.1: {}
 
   possible-typed-array-names@1.1.0: {}
@@ -6471,7 +6471,7 @@ snapshots:
 
   prosemirror-commands@1.7.2:
     dependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.1
 
@@ -6484,7 +6484,7 @@ snapshots:
   prosemirror-gapcursor@1.4.1:
     dependencies:
       prosemirror-keymap: 1.2.3
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-view: 1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c)
 
@@ -6505,37 +6505,37 @@ snapshots:
       prosemirror-state: 1.4.4
       w3c-keyname: 2.2.8
 
-  prosemirror-model@1.25.7:
+  prosemirror-model@1.25.13:
     dependencies:
       orderedmap: 2.1.1
 
   prosemirror-schema-list@1.5.1:
     dependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.1
 
   prosemirror-state@1.4.4:
     dependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-transform: 1.12.1
       prosemirror-view: 1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c)
 
   prosemirror-tables@1.8.5:
     dependencies:
       prosemirror-keymap: 1.2.3
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.1
       prosemirror-view: 1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c)
 
   prosemirror-transform@1.12.1:
     dependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
 
   prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c):
     dependencies:
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.1
 
@@ -6585,18 +6585,21 @@ snapshots:
 
   react-refresh@0.18.0: {}
 
-  react-router-dom@7.18.2(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
+  react-router-dom@7.18.7(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
     dependencies:
       react: 19.2.8
       react-dom: 19.2.8(react@19.2.8)
-      react-router: 7.18.2(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      react-router: 7.18.7(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+    transitivePeerDependencies:
+      - '@types/react'
 
-  react-router@7.18.2(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
+  react-router@7.18.7(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
     dependencies:
       cookie: 1.1.1
       react: 19.2.8
       set-cookie-parser: 2.7.2
     optionalDependencies:
+      '@types/react': 19.2.18
       react-dom: 19.2.8(react@19.2.8)
 
   react-use-measure@2.1.7(react-dom@19.2.8(react@19.2.8))(react@19.2.8):
@@ -7127,9 +7130,9 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@7.5.13: {}
+  ws@7.5.14: {}
 
-  ws@8.21.3:
+  ws@8.23.0:
     optional: true
 
   xml-js@1.6.11:
@@ -7140,10 +7143,10 @@ snapshots:
 
   xmlbuilder@10.1.1: {}
 
-  y-prosemirror@1.3.7(prosemirror-model@1.25.7)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32):
+  y-prosemirror@1.3.7(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c))(y-protocols@1.0.7(yjs@13.6.32))(yjs@13.6.32):
     dependencies:
       lib0: 0.2.117
-      prosemirror-model: 1.25.7
+      prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-view: 1.42.4(patch_hash=70a0bf31bc0a8b5ec6887b1ec5f93e014b51db9b7f1e20e320fca1e6acd3ce1c)
       y-protocols: 1.0.7(yjs@13.6.32)

@@ -67,6 +67,9 @@ jobs:
       - if: ${{ !inputs.build }}
         run: pnpm exec vite build --config vite.renderer.config.ts
       - if: ${{ inputs.build || github.event_name == 'workflow_dispatch' }}
+        name: Verify the Tauri AppImage launcher
+        run: bash scripts/prepare-tauri-apprun.sh
+      - if: ${{ inputs.build || github.event_name == 'workflow_dispatch' }}
         name: Build AppImage and DEB packages
         run: pnpm tauri:build -- --bundles appimage,deb
       - if: ${{ inputs.build || github.event_name == 'workflow_dispatch' }}

@@ -51,17 +51,28 @@ Guidance for coding agents working in this standalone Drifting client repository
   file and lockfile, and shares no code with the 0.1 client. Every other rule in
   this file keeps applying to the 0.1 client (`src/`, `src-tauri/`, `crates/`,
   `drizzle/`, …) until the switch-over.
-- GPUI is pinned to a Zed release tag and Loro exactly; other dependencies go
-  in `[workspace.dependencies]`, pinned at least to a minor version. One
+- GPUI is pinned to a Zed release tag. While the author carries patches,
+  the dependency names the fork's tag instead (`chihumyum/zed`,
+  `v<Zed tag>-drifting.<n>`), which is that Zed tag with
+  `next/patches/gpui` patches applied; the patch files stay the source of
+  truth. Loro is pinned exactly; other dependencies go in
+  `[workspace.dependencies]`, pinned at least to a minor version. One
   workspace member per line, sorted. Keep `[patch.crates-io]` in step with the
   Zed tag. See `next/README.md`.
 - The Agent runtime in `next/` has one in-process driver only. The
   `local`/`sidecar`/`remote` seam rule under "Data and editing invariants"
   applies to the 0.1 client alone (author decision, 2026-11-07).
-- `next/` supports local-only dictation. Do not restore cloud speech or speech
-  credentials. The 0.1 client's dictation is independent.
+- `next/` keeps the fork's local-only Whisper dictation. Cloud transcription
+  and speech credentials remain retired. The 0.1 client follows upstream's
+  removal of built-in dictation. See `docs/rust-rewrite/modules/m34-dictation.md`.
 - Development builds carry the bundle id `cc.drifting.next.dev`. Do not give a
-  `next/` build the release client's identity before F7's hand-over.
+  `next/` build the release client's identity before F7's hand-over. Its
+  switch, the `release-identity` feature (`script/bundle-mac
+  --release-identity`), is the release workflow's alone (gate
+  `release-identity`, `cargo xtask check-binary`). Never open such a build on
+  a machine whose Drifting data is not throwaway: it reads and writes the 0.1
+  client's keychain items and data folder. See
+  `docs/rust-rewrite/release-handover.md`.
 - Zed's `editor`, `text`, `rope`, `ui` and `theme` crates are GPL-3.0; do not
   copy from them. `gpui`, its platform crates and `sum_tree` are Apache-2.0.
 - Checks, run in `next/` (CI: `.github/workflows/next.yml`, macOS and Windows,
@@ -156,6 +167,10 @@ Guidance for coding agents working in this standalone Drifting client repository
   BYOK route. Keep the `block_section` table, its sync domain and the stored
   `copilot` comment enum values; typed TODO markers still project into todos.
   The last commit with Copilot is tagged `copilot-retired-2026-10-30`.
+- The legacy network dictation implementation was retired in both clients.
+  Keep its cloud speech transport and credential settings out of the product.
+  Next's separate local Whisper path is documented in
+  `docs/rust-rewrite/modules/m34-local-dictation.md`.
 - The frozen Ambient Editor (Shadow) design was retired unimplemented on
   2026-10-30. Proactive Agent work grows from the Project Home check-in
   (`docs/agent-runtime/project-checkin.md`) on the shared renderer-owned

@@ -26,6 +26,7 @@ mod links;
 mod mounted;
 pub mod outline;
 pub mod page_actions;
+mod page_panels;
 mod recent;
 pub mod review;
 mod sea;
@@ -40,7 +41,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dr_workspace::{Workspace as Library, WsEvent};
+use dr_model::id::EntryTemplateId;
+use dr_workspace::{Workspace as Library, WsEvent, commands::v3::template::EntryTemplateDraft};
 
 use dr_ui::{
     Theme,
@@ -79,8 +81,11 @@ pub use chrome::{
 pub use dock::{DOCK_NEW, DOCK_ROW, DockDrag};
 pub use editors::PageEditor;
 pub use fill::FillPlace;
+pub use fill::{FilledModule, MODULE_FILL_INSET, ModuleFill};
 pub use sea::{FIRST_RUN_DONE, SeaState};
-pub use sidebar::{LeftTab, RightTab, Side, page_hover_card, page_hover_card_keyed};
+pub use sidebar::{
+    LeftTab, RightTab, Side, page_hover_card, page_hover_card_keyed, sidebar_page_hover_card,
+};
 pub use stage::EditorLook;
 
 /// The 0.1 client's default and minimum window sizes.
@@ -379,6 +384,8 @@ fn memory_prefix(book: &str) -> String {
 /// What the Escape key closes, topmost first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
+    AccountMenu,
+    CornerMenu,
     Notifications,
     /// 全部项目's row of projects, dropped from the top.
     Projects,
@@ -397,6 +404,8 @@ pub struct Workspace {
     pub book_id: String,
     pub book: Rc<Book>,
     pub v3_sidebar: Option<Entity<crate::v3::sidebar::Sidebar>>,
+    /// Second pane of the left sidebar when split (independent selected Tab).
+    pub v3_sidebar_secondary: Option<Entity<crate::v3::sidebar::Sidebar>>,
     book_task: Option<Task<()>>,
     /// The book changed while it was being read: read it again after.
     book_stale: bool,
@@ -428,6 +437,15 @@ pub struct Workspace {
     companion: std::cell::RefCell<HashMap<&'static str, Option<pages::LeftPanel>>>,
     /// The 素材库 tab a module draws, per pane slug (as the 帮手 tab).
     library_panel: std::cell::RefCell<HashMap<&'static str, Option<pages::LeftPanel>>>,
+    /// The 「关系」 tab a module draws, per pane slug (as the 素材库 tab).
+    relations_panel: std::cell::RefCell<HashMap<&'static str, Option<pages::LeftPanel>>>,
+    /// What each open page brings into the side columns (by target key;
+    /// `None`: nothing), made the first time it is in front
+    /// ([`pages::add_page_panels`], `page_panels.rs`).
+    page_panels: HashMap<String, Option<pages::PagePanels>>,
+    /// The right-column tab each such page shows (its slug, or
+    /// [`pages::AGENT_TAB`]), by target key.
+    page_tabs: HashMap<String, gpui::SharedString>,
     /// The notice at the bottom of the window, and the timer that ends it.
     pub toast: Option<toast::Toast>,
     toast_timer: Option<Task<()>>,
@@ -492,15 +510,15 @@ pub struct Workspace {
     /// The page whose corner's ⋯ menu is open (its target key).
     pub corner_menu: Option<String>,
     fill: fill::FillState,
+    /// A module of an entry page filling the middle column (CM2).
+    module_fill: Option<fill::ModuleFill>,
     tab_fill_layouts: BTreeMap<String, crate::v3::tab_fill::FillLayout>,
     want_template_structure: bool,
     /// 「新建模板」 while the left column fills and its sidebar is not made
     /// yet: the structure opens a new template in its floating panel.
     want_new_template: bool,
-    /// 「新建模板」 from the left column's foot while it does not fill: the
-    /// stored template whose full editor opens in a new pill once the read
-    /// snapshot holds it ([`Self::template_created`]).
-    pending_created_template: Option<dr_model::id::EntryTemplateId>,
+    /// New full-editor pills in this library, until they close.
+    created_templates: BTreeMap<EntryTemplateId, CreatedTemplate>,
     hovered_moon: Option<fill::MoonHalf>,
     pub settings: Option<Entity<SettingsPanel>>,
     /// M06's search panel, while open.
@@ -510,6 +528,9 @@ pub struct Workspace {
     /// M09's snapshot history of a page, while open (`corner::open_history`).
     pub history: Option<Entity<dr_view_history::HistoryDialog>>,
     pub notifications_open: bool,
+    /// `notifications_open` as it was when the workspace last changed: on
+    /// either side of a change the center's rows are read.
+    notifications_were_open: bool,
     /// The account menu, dropped from its button right of the traffic
     /// lights, is open.
     pub account_open: bool,
@@ -526,6 +547,8 @@ pub struct Workspace {
     pub projects: Option<AnyView>,
     /// The row of projects lies over the top of the workspace.
     pub projects_open: bool,
+    /// Smooth open/close reveal for the row of projects (Smoke #19).
+    projects_reveal: Tween,
     /// How many times the row of projects has dropped (it starts afresh
     /// each time).
     pub projects_dropped: u64,
@@ -552,6 +575,12 @@ pub struct Workspace {
 
 /// How long after a layout change it is written to the settings file.
 pub const LAYOUT_SAVE_DELAY: Duration = Duration::from_millis(500);
+
+struct CreatedTemplate {
+    initial: EntryTemplateDraft,
+    opened: bool,
+    pending_saves: usize,
+}
 
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -580,7 +609,11 @@ impl Workspace {
                 }
             })
             .unwrap_or_default();
-        let shelf_first = has_shelf && book_id.is_empty();
+        // The library could not be opened at start-up: the window shows the
+        // page that says so (`library_failure`), and nothing of the
+        // bookshelf, its first run or the import's offer.
+        let failed = library.is_none() && services.is_some_and(|s| s.library_failure.is_some());
+        let shelf_first = has_shelf && book_id.is_empty() && !failed;
         let observers = vec![
             cx.observe_window_appearance(window, |ws, window, cx| {
                 ws.style_editors(window, cx);
@@ -595,6 +628,15 @@ impl Workspace {
                 cx.notify()
             }),
             cx.observe_global::<Notifications>(|_, cx| cx.notify()),
+            // Opening the notification center reads what it lists; closing
+            // it reads what arrived while it was open (0.1's
+            // `setCenterOpen`). Every way it opens or closes notifies.
+            cx.observe_self(|ws, cx| {
+                if ws.notifications_open != ws.notifications_were_open {
+                    ws.notifications_were_open = ws.notifications_open;
+                    Notifications::mark_read(cx);
+                }
+            }),
         ];
         let editor_settings = editors::editor_settings(cx);
         let editor_base = editors::base_style(&Theme::of(window, cx));
@@ -609,6 +651,7 @@ impl Workspace {
             book_id,
             book: Rc::new(Book::default()),
             v3_sidebar: None,
+            v3_sidebar_secondary: None,
             book_task: None,
             book_stale: false,
             book_reads: 0,
@@ -626,6 +669,9 @@ impl Workspace {
             structure_undo: undo::StructureUndo::default(),
             companion: Default::default(),
             library_panel: Default::default(),
+            relations_panel: Default::default(),
+            page_panels: HashMap::new(),
+            page_tabs: HashMap::new(),
             outline_rails: Default::default(),
             unchecked: Default::default(),
             caret_paragraph: None,
@@ -656,24 +702,27 @@ impl Workspace {
             list_scroll: Default::default(),
             corner_menu: None,
             fill: Default::default(),
+            module_fill: None,
             tab_fill_layouts: BTreeMap::new(),
             want_template_structure: false,
             want_new_template: false,
-            pending_created_template: None,
+            created_templates: BTreeMap::new(),
             hovered_moon: None,
             settings: None,
             search: None,
             composer: None,
             history: None,
             notifications_open: false,
+            notifications_were_open: false,
             account_open: false,
             dialog: None,
             shelf: None,
             shelf_open: false,
             projects: None,
             projects_open: false,
+            projects_reveal: Tween::still(0.0),
             projects_dropped: 0,
-            shelf_if_unread: has_shelf && !shelf_first && named.is_none(),
+            shelf_if_unread: has_shelf && !shelf_first && named.is_none() && !failed,
             shelf_wanted: false,
             v3_home: None,
             drag_armed: false,
@@ -690,7 +739,7 @@ impl Workspace {
         if shelf_first {
             ws.show_shelf(window, cx);
             ws.sea_first_run(window, cx);
-        } else {
+        } else if !failed {
             ws.load_book(preferred, cx);
         }
         ws.listen_on_close(window, cx);
@@ -733,7 +782,6 @@ impl Workspace {
         };
         self.fill.reset();
         self.want_new_template = false;
-        self.pending_created_template = None;
         self.hovered_moon = None;
         self.want_template_structure = false;
         self.tab_fill_layouts = saved
@@ -751,6 +799,7 @@ impl Workspace {
         self.book_positions = positions;
         self.editors.clear();
         self.v3_sidebar = None;
+        self.v3_sidebar_secondary = None;
         self.focused_editor = None;
         self.touched = None;
         self.title_first = None;
@@ -1104,6 +1153,7 @@ impl Workspace {
             use futures::StreamExt as _;
             while rx.next().await.is_some() {
                 let alive = this.update_in(cx, |ws, window, cx| {
+                    crate::tray::restore_window(window);
                     window.activate_window();
                     ws.open_queued_links(window, cx);
                 });
@@ -1183,8 +1233,9 @@ impl Workspace {
         self.release_words(cx);
         self.focused_editor = None;
         self.set_immersive(false, cx);
-        self.projects_open = false;
+        self.set_projects_open(false, window, cx);
         self.shelf_open = true;
+        self.guide_layer(true, window, cx);
         self.exit_fill(window, cx);
         self.notifications_open = false;
         self.sync_active_book();
@@ -1194,13 +1245,27 @@ impl Workspace {
         true
     }
 
+    pub fn set_projects_open(&mut self, open: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.projects_open == open {
+            return;
+        }
+        let reduce = self.reduce_motion(window, cx);
+        self.projects_open = open;
+        self.projects_reveal.retarget_motion(
+            if open { 1.0 } else { 0.0 },
+            dr_ui::anim::now(),
+            motion::STRUCTURAL,
+            reduce,
+        );
+        cx.notify();
+    }
+
     /// Drops 全部项目's row of projects from the top of the workspace, or puts
     /// it away. Without one registered, 全部项目 itself shows.
     pub fn toggle_projects(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.exit_fill(window, cx);
         if self.projects_open {
-            self.projects_open = false;
-            cx.notify();
+            self.set_projects_open(false, window, cx);
             return;
         }
         if self.projects.is_none() {
@@ -1210,11 +1275,10 @@ impl Workspace {
             self.show_shelf(window, cx);
             return;
         }
-        self.projects_open = true;
         self.projects_dropped += 1;
         self.notifications_open = false;
         self.account_open = false;
-        cx.notify();
+        self.set_projects_open(true, window, cx);
     }
 
     /// Opens `book` from the bookshelf: its saved tabs and sidebars come
@@ -1233,8 +1297,9 @@ impl Workspace {
             self.sea_opening(window, cx);
         }
         let changed_book = book != self.book_id;
+        self.sea_guide_opening(window, cx);
         self.shelf_open = false;
-        self.projects_open = false;
+        self.set_projects_open(false, window, cx);
         self.notifications_open = false;
         self.exit_fill(window, cx);
         self.focus.focus(window, cx);
@@ -1258,8 +1323,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A notice's document (M40's file that could not be merged): its page
-    /// in this book; in another book, that book opens.
+    /// Open the prose module named by a Markdown folder notice.
     pub(crate) fn open_noticed(
         &mut self,
         book: &str,
@@ -1270,17 +1334,23 @@ impl Workspace {
         self.notifications_open = false;
         if book != self.book_id {
             self.open_book(book, window, cx);
-            return;
         }
-        let target = dr_model::DocId::parse(doc).ok().and_then(|id| match id {
-            dr_model::DocId::Body(body) => Some(Target::Entry {
-                id: body.entry().clone(),
-                module: Some(body.module().clone()),
-            }),
-            _ => None,
-        });
-        if let Some(target) = target {
-            self.open(target, Open::KEEP, cx);
+        if self.book_id == book
+            && let Ok(dr_model::DocId::Body(body)) = dr_model::DocId::parse(doc)
+            && let Ok(id) = dr_model::id::BookId::parse(book)
+        {
+            self.open_v3_link(
+                dr_editor::v3_link::Address {
+                    book: Some(id),
+                    endpoint: dr_editor::v3_link::Endpoint::Entry {
+                        id: body.entry().clone(),
+                        module: Some(body.module().clone()),
+                    },
+                    lines: None,
+                },
+                window,
+                cx,
+            );
         }
         cx.notify();
     }
@@ -1297,6 +1367,7 @@ impl Workspace {
         self.touched = None;
         self.editors.clear();
         self.v3_sidebar = None;
+        self.v3_sidebar_secondary = None;
         self.release_words(cx);
         self.focused_editor = None;
         self.gave_focus = None;
@@ -1314,9 +1385,10 @@ impl Workspace {
         self.v3_home = None;
         self.companion.borrow_mut().clear();
         self.library_panel.borrow_mut().clear();
+        self.relations_panel.borrow_mut().clear();
         self.fill.reset();
         self.want_new_template = false;
-        self.pending_created_template = None;
+        self.created_templates.clear();
         self.hovered_moon = None;
         self.tab_fill_layouts.clear();
         self.want_template_structure = false;
@@ -1367,43 +1439,71 @@ impl Workspace {
         cx.notify();
     }
 
-    /// A template working copy delays closing until focused fields settle and
-    /// the copy is saved; ordinary books store their layout before closing.
+    /// The red light closes the window, in an ordinary book as on 全部项目:
+    /// the book's layout is stored first, so the next launch opens it as it
+    /// was. In a project template's working copy (`project-templates.md` §12,
+    /// PT3), the window waits for the copy to finish saving. On Windows,
+    /// closing hides the window to the notification area as it is, when an
+    /// icon is registered there, and runs a flushed quit when there is none.
     fn listen_on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
-            let close_after = window.window_handle();
-            let leaving = this
-                .update(cx, |ws, cx| {
-                    let leaving = ws.in_working_copy();
-                    if leaving {
-                        ws.close_over_working_copy(window, cx);
-                    }
-                    leaving
-                })
-                .unwrap_or(false);
-            if leaving {
-                // The field that had the keyboard hands over what is typed in
-                // it now, while the working copy is still the open book.
-                window.refresh();
-                window.draw(cx).clear(cx);
-                this.update(cx, |ws, cx| {
-                    ws.store_layout(cx);
-                    ws.save_left_working_copy(close_after, cx);
-                })
-                .ok();
-                return false;
-            }
-            this.update(cx, |ws, cx| {
-                ws.store_layout(cx);
-                true
-            })
-            .unwrap_or(true)
+            Self::should_close_window(&this, window, cx)
         });
+    }
+
+    /// Evaluates a main-window close request for [`Self::listen_on_close`] and
+    /// tests.
+    pub fn should_close_window(
+        this: &gpui::WeakEntity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let leaving = this
+            .update(cx, |ws, cx| {
+                let leaving = ws.in_working_copy();
+                if leaving {
+                    ws.close_over_working_copy(window, cx);
+                }
+                leaving
+            })
+            .unwrap_or(false);
+        if leaving {
+            // The field that had the keyboard hands over what is typed in
+            // it now, while the working copy is still the open book.
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }
+        this.update(cx, |ws, cx| {
+            ws.store_layout(cx);
+            if leaving {
+                ws.save_left_working_copy(window.window_handle(), cx);
+            }
+        })
+        .ok();
+        !leaving && Self::finish_window_close(window, cx)
+    }
+
+    fn finish_window_close(window: &mut Window, cx: &mut App) -> bool {
+        match crate::tray::handle_window_close(cx) {
+            None => true,
+            Some(dr_platform::tray::WindowCloseDecision::HideToTray) => {
+                dr_view_stats::flush(cx);
+                Settings::flush(cx);
+                crate::tray::hide_window(window);
+                false
+            }
+            Some(dr_platform::tray::WindowCloseDecision::QuitProcess) => {
+                crate::quit::request(cx);
+                false
+            }
+        }
     }
 
     /// Something in the layout changed: repaint, and store it soon.
     fn changed(&mut self, cx: &mut Context<Self>) {
+        self.discard_closed_template_drafts(cx);
+        self.prune_module_fill(cx);
         self.layout_dirty = true;
         cx.notify();
         let task = cx.spawn(async move |this, cx| {
@@ -1540,28 +1640,85 @@ impl Workspace {
         self.open_page(target, how, cx);
     }
 
-    /// K5 stored a new template from 「新建模板」 at the left column's foot
-    /// while the column does not fill (`kernel-v5.md` §9): its full editor
-    /// opens in a new pill once the committed template is in the read
-    /// snapshot the pages mount from.
-    pub fn template_created(&mut self, id: dr_model::id::EntryTemplateId, cx: &mut Context<Self>) {
-        self.pending_created_template = Some(id);
+    /// A draft from the foot of the left column opens once the read snapshot
+    /// holds it. Its initial definition remains available for the close check.
+    pub fn template_created(&mut self, initial: EntryTemplateDraft, cx: &mut Context<Self>) {
+        self.created_templates.insert(
+            initial.id().clone(),
+            CreatedTemplate {
+                initial,
+                opened: false,
+                pending_saves: 0,
+            },
+        );
         self.show_created_template(cx);
     }
 
     fn show_created_template(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = &self.pending_created_template else {
+        let ready: Vec<_> = self
+            .created_templates
+            .iter()
+            .filter_map(|(id, draft)| {
+                let target = Target::Template(id.clone());
+                if draft.opened
+                    || draft.initial.book() != self.book_id
+                    || !self.book.exists(&target)
+                {
+                    return None;
+                }
+                Some(id.clone())
+            })
+            .collect();
+        for id in ready {
+            self.created_templates
+                .get_mut(&id)
+                .expect("known draft")
+                .opened = true;
+            if !self.shelf_open && !self.projects_open {
+                self.open(Target::Template(id), Open::KEEP, cx);
+            }
+        }
+        self.discard_closed_template_drafts(cx);
+    }
+
+    /// A save can finish after its editor goes away. Let it settle before
+    /// deciding that a just-closed draft is unchanged.
+    pub fn template_saving(&mut self, id: &EntryTemplateId, saving: bool, cx: &mut Context<Self>) {
+        if let Some(draft) = self.created_templates.get_mut(id) {
+            if saving {
+                draft.pending_saves += 1;
+            } else {
+                draft.pending_saves = draft.pending_saves.saturating_sub(1);
+                self.discard_closed_template_drafts(cx);
+            }
+        }
+    }
+
+    fn discard_closed_template_drafts(&mut self, cx: &mut Context<Self>) {
+        let Some(library) = self.library.clone() else {
             return;
         };
-        let target = Target::Template(id.clone());
-        if !self.book.exists(&target) {
-            return;
+        let closed: Vec<_> = self
+            .created_templates
+            .iter()
+            .filter(|(id, draft)| {
+                draft.initial.book() == self.book_id
+                    && draft.opened
+                    && draft.pending_saves == 0
+                    && !self.nav.is_open(&Target::Template((*id).clone()))
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in closed {
+            let draft = self.created_templates.remove(&id).expect("known draft");
+            let library = library.clone();
+            cx.background_spawn(async move {
+                if let Err(error) = library.discard_entry_template_draft(draft.initial) {
+                    log::warn!("could not discard an unused template draft: {error}");
+                }
+            })
+            .detach();
         }
-        self.pending_created_template = None;
-        if self.shelf_open || self.projects_open {
-            return;
-        }
-        self.open(target, Open::KEEP, cx);
     }
 
     fn open_page(&mut self, target: Target, how: Open, cx: &mut Context<Self>) {
@@ -1634,6 +1791,22 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let opening = dialogs::FeedbackOpening {
+            follow_up,
+            message: None,
+        };
+        self.open_feedback_with(opening, window, cx);
+    }
+
+    /// The feedback dialog as `opening` says: a crash's follow-up, or with
+    /// a message already written (the page shown when the library cannot
+    /// be opened).
+    pub fn open_feedback_with(
+        &mut self,
+        opening: dialogs::FeedbackOpening,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.notifications_open = false;
         let ws = cx.entity().downgrade();
         let close: dialogs::Close = std::rc::Rc::new(move |window, cx| {
@@ -1643,13 +1816,17 @@ impl Workspace {
             })
             .ok();
         });
-        self.dialog = dialogs::make_feedback(follow_up, close, window, cx);
+        self.dialog = dialogs::make_feedback(opening, close, window, cx);
         cx.notify();
     }
 
     /// The topmost open layer.
     pub fn top_layer(&self) -> Option<Layer> {
-        if self.notifications_open {
+        if self.account_open {
+            Some(Layer::AccountMenu)
+        } else if self.corner_menu.is_some() {
+            Some(Layer::CornerMenu)
+        } else if self.notifications_open {
             Some(Layer::Notifications)
         } else if self.projects_open {
             Some(Layer::Projects)
@@ -1657,7 +1834,7 @@ impl Workspace {
             Some(Layer::Search)
         } else if self.settings.is_some() {
             Some(Layer::Settings)
-        } else if self.filled().is_some() {
+        } else if self.filled().is_some() || self.filled_module().is_some() {
             Some(Layer::Fill)
         } else {
             None
@@ -1669,11 +1846,14 @@ impl Workspace {
     pub fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.top_layer().is_none() && self.immersive {
             self.set_immersive(false, cx);
+            self.refocus(window, cx);
             return true;
         }
         match self.top_layer() {
+            Some(Layer::AccountMenu) => self.account_open = false,
+            Some(Layer::CornerMenu) => self.corner_menu = None,
             Some(Layer::Notifications) => self.notifications_open = false,
-            Some(Layer::Projects) => self.projects_open = false,
+            Some(Layer::Projects) => self.set_projects_open(false, window, cx),
             Some(Layer::Search) => {
                 self.search = None;
                 self.refocus(window, cx);
@@ -1697,7 +1877,9 @@ impl Workspace {
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.modal() || crate::release::is_releasing(cx) {
+        // Nothing of the workspace over the page that says the library
+        // could not be opened.
+        if self.modal() || crate::release::is_releasing(cx) || self.library_failure(cx).is_some() {
             return;
         }
         self.notifications_open = false;
@@ -1780,8 +1962,20 @@ impl Workspace {
         }))
         .on_action(cx.listener(|ws, _: &NewEntity, window, cx| {
             ws.exit_fill(window, cx);
-            if ws.nav.go_home() {
-                ws.changed(cx);
+            if ws.nav.current().is_some() {
+                if ws.nav.go_home() {
+                    ws.changed(cx);
+                }
+            } else {
+                // Already on Project Home: open the left sidebar if closed so
+                // create controls are immediately visible.
+                if !ws.left.open {
+                    let reduce = ws.reduce_motion(window, cx);
+                    ws.left.set_open(true, reduce);
+                    ws.changed(cx);
+                } else {
+                    cx.notify();
+                }
             }
         }))
         .on_action(cx.listener(|ws, _: &ShowProjectHome, window, cx| {
@@ -1806,18 +2000,29 @@ impl Workspace {
         }))
         // ⌘J: the timeline in the Bottom Panel (`bottom.rs`).
         .on_action(cx.listener(|ws, _: &ToggleBottomTimeline, _, cx| ws.toggle_timeline(cx)))
-        .on_action(
-            cx.listener(|ws, _: &ToggleImmersiveWriting, _, cx| {
-                ws.set_immersive(!ws.immersive, cx)
-            }),
-        )
-        .on_action(cx.listener(|ws, _: &FindInEditor, window, cx| ws.open_find(window, cx)))
+        .on_action(cx.listener(|ws, _: &ToggleImmersiveWriting, window, cx| {
+            ws.set_immersive(!ws.immersive, cx);
+            ws.refocus(window, cx);
+        }))
+        .on_action(cx.listener(|ws, _: &FindInEditor, window, cx| {
+            if let Some(settings) = ws.settings.clone() {
+                settings.update(cx, |panel, cx| panel.focus(window, cx));
+            } else {
+                ws.open_find(window, cx);
+            }
+        }))
         .on_action(cx.listener(|ws, _: &ReplaceInEditor, window, cx| ws.open_replace(window, cx)))
         .on_action(cx.listener(Self::on_new_comment))
         .on_action(cx.listener(|ws, _: &GlobalSearch, window, cx| ws.toggle_search(window, cx)))
         .on_action(
             cx.listener(|ws, _: &crate::actions::ToggleProjects, window, cx| {
                 ws.toggle_projects(window, cx)
+            }),
+        )
+        // RL: a relation made in place in the prose shows its row in 「关系」.
+        .on_action(
+            cx.listener(|ws, a: &crate::actions::RevealRelationRow, window, cx| {
+                ws.reveal_relation_row(&a.row, window, cx)
             }),
         )
         // ⌘Z / ⇧⌘Z outside the prose: the book's commands (`undo.rs`).
@@ -1840,6 +2045,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(failure) = self.library_failure(cx) {
+            return self.render_library_failure(failure, window, cx);
+        }
         let theme = Theme::of(window, cx);
         let p = theme.palette;
         if std::mem::take(&mut self.shelf_wanted) {
@@ -1857,6 +2065,7 @@ impl Render for Workspace {
             self.exit_fill(window, cx);
         }
         self.ensure_pages(window, cx);
+        self.ensure_page_panels(window, cx);
         // M24: while a full-window wait holds the sea, only the sea shows
         // (the page in front gets ready under it).
         if self.sea_settle(window, cx) {
@@ -1900,11 +2109,12 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .relative()
             .size_full()
-            .when(!ebbing && !pages::frosted(window, cx), |el| {
-                el.bg(p.desk.solid())
-            })
+            // Keep an opaque ground through the final ebb frame unless a custom backdrop shows through it.
+            .when(!pages::frosted(window, cx), |el| el.bg(p.desk.solid()))
             .text_color(p.ink(1).solid())
             .on_drag_move::<sidebar::ResizeDrag>(cx.listener(sidebar::on_resize))
+            .on_drag_move::<sidebar::SidebarSplitDrag>(cx.listener(sidebar::on_split_drag))
+            .on_drag_move::<stage::SplitResizeDrag>(cx.listener(stage::on_split_resize))
             .on_drag_move::<BottomResize>(cx.listener(bottom::on_resize))
             // M26: a press off the paper leaves what typing began; the top
             // band brings the traffic lights and tab dots back.
@@ -1941,10 +2151,11 @@ impl Render for Workspace {
             .when(self.notifications_open, |el| {
                 el.child(sidebar::notification_center(self, window, cx))
             })
+            .children(sidebar::arrival_flash(self, window, cx))
             .when(self.account_open && !self.immersive, |el| {
                 el.child(sidebar::account_menu(self, window, cx))
             })
-            .children(self.guide_layer(self.filled().is_some(), window, cx))
+            .children(self.guide_layer(self.filled().is_some() || self.covered(), window, cx))
             .when_some(chrome::pomodoro_panel(self, window, cx), |el, panel| {
                 el.child(panel)
             })
@@ -1971,28 +2182,42 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        if !self.projects_open || self.immersive {
+        let now = dr_ui::anim::now();
+        let reveal = self.projects_reveal.value(now);
+        dr_ui::anim::keep_going(!self.projects_reveal.settled(now), window);
+        if (!self.projects_open && reveal <= 0.001) || self.immersive {
             return None;
         }
         let view = self.projects.clone()?;
-        let _ = window;
-        let away = cx.listener(|ws, _: &gpui::MouseDownEvent, _, cx| {
-            ws.projects_open = false;
-            cx.notify();
+        let open = self.projects_open;
+        let away = cx.listener(|ws, _: &gpui::MouseDownEvent, window, cx| {
+            ws.set_projects_open(false, window, cx);
         });
+        let sheet_h = (326.0 * reveal).round();
         Some(
             div()
                 .absolute()
                 .inset_0()
+                .when(open, |el| {
+                    el.child(
+                        div()
+                            .id("projects-away")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(gpui::MouseButton::Left, away),
+                    )
+                })
                 .child(
                     div()
-                        .id("projects-away")
                         .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(gpui::MouseButton::Left, away),
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(sheet_h))
+                        .overflow_hidden()
+                        .child(view),
                 )
-                .child(div().absolute().top_0().left_0().right_0().child(view))
                 .into_any_element(),
         )
     }
@@ -2005,6 +2230,70 @@ impl Workspace {
 }
 
 impl Workspace {
+    /// The library could not be opened at start-up and none has been taken
+    /// up since: the window shows [`crate::library_failure`]'s page.
+    pub fn library_failure(&self, cx: &App) -> Option<crate::library_failure::LibraryFailure> {
+        if self.library.is_some() {
+            return None;
+        }
+        crate::library_failure::current(cx)
+    }
+
+    /// The page instead of the bookshelf when the library could not be
+    /// opened: its lines and buttons, the feedback dialog over it, the
+    /// window's own controls. Nothing else of the workspace, and of its
+    /// shortcuts only 提交反馈 (with the page's message written in).
+    fn render_library_failure(
+        &mut self,
+        failure: crate::library_failure::LibraryFailure,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let p = Theme::of(window, cx).palette;
+        self.sync_traffic_lights(window, cx);
+        let strip = chrome::drag_region(
+            div()
+                .id("library-failure-drag-strip")
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(chrome::TITLEBAR_HEIGHT)),
+            cx,
+        );
+        let message = crate::library_failure::feedback_message(&failure, cx);
+        let this = cx.weak_entity();
+        let on_feedback: crate::library_failure::OpenFeedback = Rc::new(move |window, cx| {
+            let opening = dialogs::FeedbackOpening {
+                follow_up: None,
+                message: Some(message.clone()),
+            };
+            this.update(cx, |ws, cx| ws.open_feedback_with(opening, window, cx))
+                .ok();
+        });
+        let page = crate::library_failure::page(&failure, on_feedback.clone(), window, cx);
+        let root = div()
+            .id("workspace")
+            .key_context(keymap::WORKSPACE)
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .bg(p.desk.solid())
+            .text_color(p.ink(1).solid())
+            .child(page)
+            .child(strip)
+            .when_some(self.dialog.clone(), |el, dialog| el.child(dialog))
+            .child(chrome::windows_caption(window, cx))
+            .children(crate::release::curtain(window, cx));
+        // A dialog over it answers its own keys.
+        let root = if self.modal() {
+            root
+        } else {
+            root.on_action(move |_: &SendFeedback, window, cx| on_feedback(window, cx))
+        };
+        glass::surface(Ground::flat(p.desk), root).into_any_element()
+    }
+
     /// The bookshelf over the whole window, with Settings and the
     /// notification center (opening from the bookshelf's bell) above it.
     fn render_shelf(
@@ -2161,6 +2450,10 @@ pub fn title_of(book: &Book, target: &Target, cx: &App) -> gpui::SharedString {
         Target::Material(_) => untitled::LIBRARY_ITEM,
         Target::Entry { .. } | Target::Template(_) => {
             return book.title(target).unwrap_or_default().to_owned().into();
+        }
+        // The workbench's own name for it (`pages::add_page_title`).
+        Target::Module(_) => {
+            return crate::pages::page_title(target, cx).unwrap_or_default();
         }
     };
     match book.title(target).filter(|t| !t.trim().is_empty()) {

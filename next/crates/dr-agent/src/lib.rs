@@ -9,6 +9,7 @@ mod control;
 pub mod driver;
 pub mod evidence;
 pub mod guidance;
+pub mod images;
 mod journal;
 pub mod long_task;
 pub mod memory;
@@ -23,12 +24,15 @@ pub use config::{
 };
 pub use control::{Cancellation, Control, RunHandle};
 pub use driver::{Driver, DriverEvent, DriverRequest, FinishReason, RequestPurpose};
-pub use journal::{JournalEvent, conversation, events};
+pub use images::{ImageAttachments, ImageError, ImageRef, RequestImages};
+pub use journal::{JournalEvent, conversation, events, events_with_timestamps};
 pub use protocol::*;
 pub use runtime::{ContinuationStart, Options, RecoveredRun, ResumeStart, Runtime, Start};
 pub use runtime::{
-    ExternalCall, ExternalCallHandle, ExternalScope, ExternalStart, ExternalState,
-    RecoveredExternal,
+    DEFAULT_EVENT_PAGE, DEFAULT_SESSION_PAGE, ExternalCall, ExternalCallHandle, ExternalEventPage,
+    ExternalEventRecord, ExternalScope, ExternalSessionPage, ExternalSessionRecord, ExternalStart,
+    ExternalState, MAX_EVENT_PAGE, MAX_SESSION_PAGE, RecoveredExternal, external_events,
+    external_sessions,
 };
 pub use tools::{ToolContext, ToolExecutor};
 

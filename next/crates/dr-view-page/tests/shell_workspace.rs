@@ -124,6 +124,7 @@ fn setup_with(
                 deep_links: links,
                 crash_reports: None,
                 library,
+                library_failure: None,
                 book: None,
             },
             file,
@@ -390,7 +391,9 @@ fn a_rebound_shortcut_takes_effect_at_once_and_is_stored(cx: &mut TestAppContext
     );
     let stored = cx.update(|_, cx| Settings::read(cx).key_bindings());
     assert_eq!(stored["goBack"], "alt-secondary-b");
-    // A module's own key survives the keymap being rebuilt.
+    // A module's own key survives the keymap being rebuilt. Modules bind
+    // their keys per platform (as the shelf's ⌘↵ / Ctrl+↵ does), and `keys`
+    // presses `cmd-` as Ctrl off macOS.
     cx.update(|_, cx| {
         dr_shell::keymap::add_bindings(cx, || {
             vec![gpui::KeyBinding::new(
@@ -1137,8 +1140,14 @@ fn settings_reset_the_editor_style_and_copy_a_plain_summary(cx: &mut TestAppCont
         assert_eq!(file.number(registry::FONT_SIZE), 17.0);
         assert_eq!(file.number(registry::PAGE_WIDTH), 720.0);
         let summary = diagnostics_summary(cx);
-        assert!(summary.starts_with("Drifting 0.2.0-dev"), "{summary}");
-        assert!(summary.contains(std::env::consts::OS));
+        let parsed: Value = serde_json::from_str(&summary)
+            .unwrap_or_else(|e| panic!("expected sanitized diagnostics JSON: {e}\n{summary}"));
+        assert_eq!(parsed["format"], "drifting.sanitized-diagnostics");
+        assert_eq!(parsed["app"]["version"], "0.2.0-dev");
+        assert_eq!(parsed["app"]["platform"], std::env::consts::OS);
+        assert_eq!(parsed["privacy"]["manuscriptIncluded"], false);
+        assert_eq!(parsed["privacy"]["credentialsIncluded"], false);
+        assert_eq!(parsed["privacy"]["absolutePathsIncluded"], false);
         assert!(!summary.contains('/'), "no paths: {summary}");
         assert!(version_line(cx).starts_with("0.2.0-dev · "));
     });
@@ -2068,6 +2077,68 @@ impl Drop for Held {
 /// device remembers); the tour starts once for the book, and the closed
 /// sidebar's toggle is marked for it.
 #[gpui::test]
+fn what_waits_for_the_first_run_runs_once_none_lies_over_the_bookshelf(cx: &mut TestAppContext) {
+    use dr_shell::pages;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    let (_dir, lib) = slow_clock();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        dr_shell::init(
+            info(),
+            Services {
+                deep_links: None,
+                crash_reports: None,
+                library: Some(lib),
+                library_failure: None,
+                book: None,
+            },
+            SettingsFile::in_memory(),
+            cx,
+        );
+        dr_view_page::init(cx);
+    });
+    let over = Rc::new(Cell::new(0));
+    let finish: Rc<RefCell<Option<pages::FirstRunDone>>> = Rc::default();
+    cx.update(|cx| {
+        pages::set_shelf(cx, |_, _, cx| pages::ShelfPage {
+            view: cx.new(|_| Blank).into(),
+            bell: None,
+        });
+        let keep = finish.clone();
+        pages::set_first_run(cx, move |done, _, cx| {
+            *keep.borrow_mut() = Some(done);
+            pages::FirstRunPage {
+                view: cx.new(|_| Blank).into(),
+                shows_shelf: Rc::new(|_| false),
+            }
+        });
+        let count = over.clone();
+        pages::after_first_run(cx, move |_, _| count.set(count.get() + 1));
+    });
+
+    // The first run lies over the bookshelf: not yet.
+    let (view, cx) = cx.add_window_view(Workspace::new);
+    cx.run_until_parked();
+    assert!(view.read_with(cx, |ws, _| ws.sea.first_run_shows()));
+    assert_eq!(over.get(), 0);
+
+    // It ends: now.
+    let done = finish.borrow_mut().take().unwrap();
+    cx.update(|window, cx| done(window, cx));
+    cx.run_until_parked();
+    assert_eq!(over.get(), 1);
+
+    // A window on a device that saw the first run: as it opens, and no
+    // first run is made for it.
+    let (second, cx) = cx.add_window_view(Workspace::new);
+    cx.run_until_parked();
+    assert!(second.read_with(cx, |ws, _| !ws.sea.first_run_shows()));
+    assert!(finish.borrow().is_none());
+    assert_eq!(over.get(), 2);
+}
+
+#[gpui::test]
 fn the_sea_lies_under_the_shelf_and_the_opening_wait(cx: &mut TestAppContext) {
     use dr_shell::pages::{self, SeaHold};
     use std::cell::RefCell;
@@ -2081,6 +2152,7 @@ fn the_sea_lies_under_the_shelf_and_the_opening_wait(cx: &mut TestAppContext) {
                 deep_links: None,
                 crash_reports: None,
                 library: Some(lib),
+                library_failure: None,
                 book: None,
             },
             SettingsFile::in_memory(),
@@ -2130,6 +2202,7 @@ fn the_sea_lies_under_the_shelf_and_the_opening_wait(cx: &mut TestAppContext) {
                 start: Rc::new(move |_, _| starts.set(starts.get() + 1)),
                 layer: Rc::new(|_, _, _| None),
                 reset: Rc::new(|_| {}),
+                has_seen: Rc::new(|_| true),
             },
         );
     });
@@ -2183,18 +2256,20 @@ fn the_sea_lies_under_the_shelf_and_the_opening_wait(cx: &mut TestAppContext) {
     }
     draw(cx);
     draw(cx);
-    assert_eq!(
-        started.get(),
-        0,
-        "the fixed-domain v2 tour is not shown for canonical books"
-    );
-    assert!(
-        marked
-            .borrow()
-            .contains(&pages::anchors::LEFT_SIDEBAR_CLOSED_TOGGLE),
-        "{:?}",
-        marked.borrow()
-    );
+    // The six steps' tour starts on a current-format book (UP, kernel-v5
+    // §15 item 50), once for the book; the device decides whether it shows.
+    assert_eq!(started.get(), 1, "the tour starts once for the book");
+    draw(cx);
+    assert_eq!(started.get(), 1, "and only once");
+    for id in [
+        pages::anchors::LEFT_SIDEBAR_CLOSED_TOGGLE,
+        pages::anchors::LEFT_MOONS,
+        pages::anchors::ALL_PROJECTS,
+        pages::anchors::PROJECT_HOME,
+        pages::anchors::NOTIFICATIONS,
+    ] {
+        assert!(marked.borrow().contains(&id), "{id}: {:?}", marked.borrow());
+    }
 }
 
 /// A registered left Tab canvas is mounted only when selected, then kept
@@ -2510,6 +2585,7 @@ fn sea_opening_wait_prepares_v3_entry_modules_without_stalling(cx: &mut TestAppC
                 deep_links: None,
                 crash_reports: None,
                 library: Some(lib),
+                library_failure: None,
                 book: None,
             },
             settings,

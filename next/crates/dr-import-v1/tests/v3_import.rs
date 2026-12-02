@@ -191,6 +191,81 @@ fn endpoint(
     dr_model::import_v1::EntityRef::new(kind, id)
 }
 
+/// The entry checkpoints of `view`'s book are exactly the 0.1 history rows
+/// the import replayed: one per `periodic` history label, at the label's
+/// time, body version and book version, each sound by the history
+/// commands' own rules, with the import's reason, its history the content
+/// its manifest fingerprints. Nothing but the genesis and the import peer
+/// wrote the document.
+fn imported_checkpoints_match_the_history_labels(view: &BookViewV3<'_>, lib: &Library) {
+    use dr_workspace::commands::v3::snapshots::{self as api, EntryIn};
+    use dr_workspace::naming::{frontiers_from_hex, frontiers_hex};
+    let book = view.book_id().clone();
+    let id = format!("checkpoints:{book}");
+    let h = lib.open_doc(&id, dr_store::OpenDoc::Existing).unwrap();
+    let b = book.clone();
+    let (manifests, vv) = h
+        .read(move |d| {
+            let m = dr_doc::side::BorrowedCheckpoints::new(d, &b)
+                .unwrap()
+                .view()
+                .entry_checkpoints();
+            (m, d.oplog_vv())
+        })
+        .unwrap();
+    h.close();
+    let genesis = dr_doc::side::CheckpointsDoc::create(book.clone(), random_device_peer())
+        .unwrap()
+        .version();
+    let import_peer = dr_doc::peer::import_peer(&id);
+    for peer in vv.keys() {
+        assert!(
+            genesis.get(peer).is_some() || *peer == import_peer,
+            "peer {peer} wrote {id}"
+        );
+    }
+    let mut labels = Vec::new();
+    for info in lib.docs(Some(book.as_str()), None).unwrap() {
+        if matches!(DocId::parse(&info.doc_id), Ok(DocId::Body(_))) {
+            for l in lib.history(&info.doc_id).unwrap() {
+                if l.label == dr_store::history::labels::PERIODIC {
+                    labels.push(l);
+                }
+            }
+        }
+    }
+    assert_eq!(manifests.len(), labels.len(), "{manifests:?}");
+    let mut matched = BTreeSet::new();
+    for (key, value) in &manifests {
+        let owner: serde_json::Value = serde_json::from_str(value).unwrap();
+        let target = EntryIn {
+            book: book.to_string(),
+            entry: owner["entry"].as_str().unwrap().to_owned(),
+        };
+        let p = api::checked_checkpoint(value, &target, key).unwrap();
+        assert!(key.starts_with("import-v1:"), "{key}");
+        assert_eq!(p.reason, "import");
+        let label = labels
+            .iter()
+            .find(|l| {
+                l.ts == p.ts
+                    && p.bodies.get(&l.doc_id) == Some(&frontiers_hex(&l.frontiers))
+                    && l.book_frontiers.as_ref().map(frontiers_hex).as_ref()
+                        == Some(&p.book_version)
+            })
+            .unwrap_or_else(|| panic!("{key}: no history label at its versions"));
+        assert!(matched.insert(label.id), "{key}: a label matched twice");
+        let mut docs = BTreeMap::new();
+        for (doc, version) in std::iter::once((format!("book:{book}"), p.book_version.clone()))
+            .chain(p.bodies.clone())
+        {
+            let at = frontiers_from_hex(&version).unwrap();
+            docs.insert(doc.clone(), lib.load_copy_at(&doc, &at).unwrap());
+        }
+        assert!(api::checkpoint_history_matches(&docs, &target, &p.content_hash).unwrap());
+    }
+}
+
 fn compare(view: &BookViewV3<'_>, expected: &manifest::Manifest, lib: &Library) {
     adapter::validate(view).unwrap();
     let counts = expected.counts();
@@ -334,11 +409,20 @@ fn compare(view: &BookViewV3<'_>, expected: &manifest::Manifest, lib: &Library) 
         Some(manuscript_root)
     );
     let type_records = &expected.source_rows["entity_relation_type"];
+    let association = view
+        .relation_types_raw()
+        .into_iter()
+        .find(|t| t.name == "关联")
+        .expect("ordinary type for the fixture's note association");
+    assert_eq!(association.direction, RelationDirection::Directed);
+    assert_eq!(association.description, LinkedText::default());
+    let generic = dr_doc::catalog::generic_relation_type_id(view.book_id());
+    assert_ne!(association.id, generic);
     let author_types: Vec<_> = type_records
         .iter()
         .filter(|row| row["system_key"] != "generic-association")
         .collect();
-    assert_eq!(view.relation_types_raw().len(), author_types.len());
+    assert_eq!(view.relation_types_raw().len(), author_types.len() + 1);
     for row in author_types {
         let id = RelationTypeId::parse(row["id"].as_str().unwrap()).unwrap();
         let actual = view.relation_type_raw(&id).unwrap();
@@ -700,16 +784,19 @@ fn compare(view: &BookViewV3<'_>, expected: &manifest::Manifest, lib: &Library) 
             else {
                 return None;
             };
-            if type_records.iter().any(|row| {
+            let built_in = type_records.iter().any(|row| {
                 row["id"] == relation.relation_type && row["system_key"] == "generic-association"
-            }) {
-                return None;
-            }
+            });
             let (mut left, mut right) = (entry_id(view, left), entry_id(view, right));
-            if relation.orientation == "symmetric" && right < left {
+            if !built_in && relation.orientation == "symmetric" && right < left {
                 std::mem::swap(&mut left, &mut right);
             }
-            Some((relation.relation_type.clone(), left, right))
+            let ty = if built_in {
+                association.id.to_string()
+            } else {
+                relation.relation_type.clone()
+            };
+            Some((ty, left, right))
         })
         .collect();
     let mut actual_pairs = BTreeSet::new();
@@ -758,30 +845,10 @@ fn compare(view: &BookViewV3<'_>, expected: &manifest::Manifest, lib: &Library) 
         writing_days.len(),
         expected.source_rows["writing_day"].len()
     );
-    // `checkpoints:<book>` is created with its deterministic genesis only:
-    // 0.1 had no entry checkpoints, so no post-genesis update is written.
-    let checkpoints_id = format!("checkpoints:{}", view.book_id());
-    let (cp_entries, cp_vv) = {
-        let h = lib
-            .open_doc(&checkpoints_id, dr_store::OpenDoc::Existing)
-            .unwrap();
-        let book = view.book_id().clone();
-        let res = h
-            .read(move |d| {
-                let entries = dr_doc::side::BorrowedCheckpoints::new(d, &book)
-                    .unwrap()
-                    .view()
-                    .entry_checkpoints();
-                (entries, d.oplog_vv())
-            })
-            .unwrap();
-        h.close();
-        res
-    };
-    assert!(cp_entries.is_empty());
-    let fresh_cp =
-        dr_doc::side::CheckpointsDoc::create(view.book_id().clone(), random_device_peer()).unwrap();
-    assert_eq!(cp_vv, fresh_cp.version());
+    // `checkpoints:<book>`: its deterministic genesis, then one entry
+    // checkpoint per 0.1 history row the import replayed (`m10-import.md`
+    // 「快照历史」), each the twin of that row's history label.
+    imported_checkpoints_match_the_history_labels(view, lib);
     // Level descriptions sit in the `说明` prose module (`in_book = false`),
     // never in a separate `/about` document.
     for tpl_id in [TPL_CATEGORY, TPL_STORYLINE, TPL_IDEA_GROUP, TPL_GROUP] {
@@ -1045,13 +1112,14 @@ fn undecided_mapping_stops_before_target_or_device_writes() {
     let (outcome, _) = run::import(&clean.db, &clean_root, &default_opts).unwrap();
     assert!(matches!(outcome, Outcome::Imported(r) if r.books[0].status == "imported"));
 
-    // 2. A source preflight blocker (e.g. an act bound to a non-idea chapter node)
-    //    still stops before claiming device identity or creating library.sqlite.
+    // 2. What still stops the import (a body cache that is not JSON; the
+    //    other cases have defaults, `tests/defaults.rs`) stops before
+    //    claiming device identity or creating library.sqlite.
     let old = fixture::build();
     {
         let c = rusqlite::Connection::open(&old.db).unwrap();
         c.execute(
-            "UPDATE book_act SET drift_node_id = ?1 WHERE id = 'act-1'",
+            "UPDATE node_content SET content_json = '{broken' WHERE node_id = ?1",
             [CHAPTER],
         )
         .unwrap();
@@ -1061,12 +1129,14 @@ fn undecided_mapping_stops_before_target_or_device_writes() {
     let mut options = options(&old);
     options.v3 = MappingChoices::default();
     options.device_dir = Some(device.clone());
+    // The broken cache also breaks its handoff proof: past the gate.
+    options.accept = dr_import_v1::gate::Accept::EVERYTHING;
     let error = run::import(&old.db, &root, &options).unwrap_err();
     let dr_import_v1::ImportError::V3Pending(pending) = error else {
         panic!("{error}")
     };
     let codes: BTreeSet<_> = pending.iter().map(|p| p.code.as_str()).collect();
-    assert_eq!(codes, BTreeSet::from(["act-binding-not-an-idea"]));
+    assert_eq!(codes, BTreeSet::from(["unreadable-source-prose"]));
     assert!(!device.exists());
     assert!(!root.join("library.sqlite").exists());
 }
@@ -1203,7 +1273,7 @@ fn an_imported_book_is_marked_and_writes_nothing_when_it_opens() {
 }
 
 #[test]
-fn malformed_source_is_reported_without_automatic_repairs() {
+fn an_element_whose_category_has_no_row_goes_under_uncategorized_and_is_recorded() {
     let old = fixture::build();
     let c = rusqlite::Connection::open(&old.db).unwrap();
     c.pragma_update(None, "foreign_keys", false).unwrap();
@@ -1215,32 +1285,30 @@ fn malformed_source_is_reported_without_automatic_repairs() {
     drop(c);
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("library");
-    let error = run::import(&old.db, &root, &options(&old)).unwrap_err();
-    assert!(
-        matches!(error,dr_import_v1::ImportError::V3Pending(p) if p.iter().any(|p| p.code == "element-missing-category"))
-    );
-    assert!(!root.join("library.sqlite").exists());
-}
-
-#[test]
-fn a_long_legacy_id_is_reported_before_constructing_a_scoped_template_doc_id() {
-    let old = fixture::build();
-    let c = rusqlite::Connection::open(&old.db).unwrap();
-    c.pragma_update(None, "foreign_keys", false).unwrap();
-    let long = "c".repeat(220);
-    c.execute(
-        "UPDATE element_category SET id=?1 WHERE id=?2",
-        [&long, CATEGORY],
-    )
-    .unwrap();
-    drop(c);
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("library");
-    let error = run::import(&old.db, &root, &options(&old)).unwrap_err();
-    assert!(
-        matches!(error, dr_import_v1::ImportError::V3Pending(p) if p.iter().any(|p| p.code == "template-prose-id-not-representable"))
-    );
-    assert!(!root.join("library.sqlite").exists());
+    let (outcome, _) = run::import(&old.db, &root, &options(&old)).unwrap();
+    let Outcome::Imported(receipt) = outcome else {
+        panic!("not imported")
+    };
+    assert!(receipt.books[0].adjustments.iter().any(|a| {
+        a.code == "element-missing-category"
+            && a.id == ELEMENT
+            && a.original.as_deref() == Some("\"missing\"")
+    }));
+    let lib = open(&root);
+    let bytes = lib
+        .load_copy(&format!("book:{BOOK}"))
+        .unwrap()
+        .export(loro::ExportMode::Snapshot)
+        .unwrap();
+    let book =
+        BookDocV3::load(BookId::parse(BOOK).unwrap(), random_device_peer(), &[bytes]).unwrap();
+    let element = book.view().entry(&eid(ELEMENT)).unwrap();
+    let mut home = book.view().entry(element.parent.as_ref().unwrap()).unwrap();
+    if home.title != "未分类" {
+        home = book.view().entry(home.parent.as_ref().unwrap()).unwrap();
+    }
+    assert_eq!(home.title, "未分类");
+    lib.close().unwrap();
 }
 
 #[test]
@@ -1298,6 +1366,271 @@ fn catalog_already_stored_before_interruption_keeps_its_generated_roots_on_resum
 }
 
 #[test]
+fn imported_associations_keep_chronological_rows_and_survive_resume() {
+    assert_imported_associations(false);
+}
+
+#[test]
+fn imported_associations_reuse_the_authors_normalized_name_and_direction() {
+    assert_imported_associations(true);
+}
+
+fn assert_imported_associations(same_name: bool) {
+    use fixture::{
+        ASSOCIATION_AUTHOR_TYPE, ASSOCIATION_FIRST, ASSOCIATION_NOTE_CHAPTER,
+        ASSOCIATION_NOTE_ELEMENT, ASSOCIATION_SECOND, ASSOCIATION_SECOND_TIME, ASSOCIATION_THIRD,
+    };
+
+    let old = fixture::build_associations(same_name);
+    let before = source_tree_snapshot(&old.root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let opts = options(&old);
+    let load = |lib: &Library| {
+        let bytes = lib
+            .load_copy(&format!("book:{BOOK}"))
+            .unwrap()
+            .export(loro::ExportMode::Snapshot)
+            .unwrap();
+        BookDocV3::load(BookId::parse(BOOK).unwrap(), random_device_peer(), &[bytes]).unwrap()
+    };
+    let association = |book: &BookDocV3| {
+        let view = book.view();
+        let types = view.relation_types_raw();
+        let matches: Vec<_> = types
+            .iter()
+            .filter(|ty| ty.normalized_name == "关联")
+            .collect();
+        assert_eq!(matches.len(), 1);
+        let ty = matches[0];
+        let rows: Vec<_> = view
+            .relations_raw()
+            .into_iter()
+            .filter(|row| row.relation_type == ty.id)
+            .collect();
+        (ty.clone(), rows)
+    };
+
+    let cancel = opts.cancel.clone();
+    let (first, _) = run::import_with(&old.db, &root, &opts, &mut |p| {
+        if p.step == dr_import_v1::progress::Step::Assets && p.done == 0 {
+            cancel.now();
+        }
+    })
+    .unwrap();
+    assert!(matches!(first, Outcome::Imported(r) if r.books[0].status == "importing"));
+    let lib = open(&root);
+    let interrupted = association(&load(&lib));
+    lib.close().unwrap();
+    assert_eq!(source_tree_snapshot(&old.root), before);
+
+    let (outcome, _) = run::import(&old.db, &root, &options(&old)).unwrap();
+    let Outcome::Imported(receipt) = outcome else {
+        panic!("expected resumed import")
+    };
+    let record = receipt
+        .books
+        .iter()
+        .find(|rec| rec.book_id == BOOK)
+        .unwrap();
+    assert_eq!(record.status, "imported");
+    assert_eq!(
+        record.notes.0.get("built-in-relation-type-dropped"),
+        Some(&1)
+    );
+    assert_eq!(record.notes.0.get("relation-todo-end-dropped"), Some(&1));
+    assert_eq!(record.notes.0.get("relation-patch-end-dropped"), Some(&1));
+    assert!(
+        !record
+            .notes
+            .0
+            .contains_key("relation-built-in-entries-dropped")
+    );
+    let summary = std::fs::read_to_string(root.join("import-v1/summary.md")).unwrap();
+    assert!(!summary.contains("两头都是条目的关系没有导入"));
+
+    let lib = open(&root);
+    let book = load(&lib);
+    let (ty, rows) = association(&book);
+    assert_eq!((ty.clone(), rows.clone()), interrupted);
+    assert_eq!(ty.name, "关联");
+    let generic = format!("system:generic-association:{BOOK}");
+    let original_type = if same_name {
+        "legacy-association-by-key"
+    } else {
+        &generic
+    };
+    for id in [&generic[..], original_type] {
+        assert!(
+            book.view()
+                .relation_type_raw(&RelationTypeId::parse(id).unwrap())
+                .is_none()
+        );
+    }
+    let chapter_row = if same_name {
+        assert_eq!(ty.id.as_str(), ASSOCIATION_AUTHOR_TYPE);
+        assert_eq!(ty.direction, RelationDirection::Symmetric);
+        assert_eq!(ty.description, LinkedText::plain("作者写的描述"));
+        "rel-association-authored"
+    } else {
+        assert_eq!(ty.direction, RelationDirection::Directed);
+        assert_eq!(ty.description, LinkedText::default());
+        ASSOCIATION_FIRST
+    };
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows.iter().flat_map(|row| row.pairs()).count(), 3);
+    let row = |id: &str| rows.iter().find(|row| row.id.as_str() == id).unwrap();
+    assert_eq!(
+        row(chapter_row).left,
+        BTreeSet::from([eid(NOTE), eid(ASSOCIATION_NOTE_CHAPTER)])
+    );
+    assert_eq!(row(chapter_row).right, BTreeSet::from([eid(CHAPTER)]));
+    assert_eq!(
+        row(ASSOCIATION_THIRD).left,
+        BTreeSet::from([eid(ASSOCIATION_NOTE_ELEMENT)])
+    );
+    assert_eq!(
+        row(ASSOCIATION_THIRD).right,
+        BTreeSet::from([eid(fixture::ELEMENT_OTHER)])
+    );
+    let originals: BTreeMap<_, _> = lib
+        .local_read(|c| {
+            let mut query = c.prepare(
+                "SELECT id, json FROM import_original
+                 WHERE collection='relations' AND field='source-association'
+                   AND run_id = (SELECT max(run_id) FROM import_book WHERE book_id=?1 AND status='imported')",
+            )?;
+            Ok(query
+                .query_map([BOOK], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+        .unwrap();
+    assert_eq!(originals.len(), 3);
+    for (id, from, kind, to, created_at) in [
+        (ASSOCIATION_FIRST, NOTE, "node", CHAPTER, T0),
+        (
+            ASSOCIATION_SECOND,
+            ASSOCIATION_NOTE_CHAPTER,
+            "node",
+            CHAPTER,
+            ASSOCIATION_SECOND_TIME,
+        ),
+        (
+            ASSOCIATION_THIRD,
+            ASSOCIATION_NOTE_ELEMENT,
+            "element",
+            fixture::ELEMENT_OTHER,
+            T1,
+        ),
+    ] {
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&originals[id]).unwrap(),
+            serde_json::json!({
+                "relationType":original_type, "from":{"kind":"library_item","id":from},
+                "to":{"kind":kind,"id":to}, "createdAt":created_at,
+            }),
+        );
+    }
+    lib.close().unwrap();
+    let (repeat, _) = run::import(&old.db, &root, &options(&old)).unwrap();
+    assert!(matches!(repeat, Outcome::Imported(r) if r.books[0].status == "already-imported"));
+    let lib = open(&root);
+    assert_eq!(load(&lib).version(), book.version());
+    lib.close().unwrap();
+    assert_eq!(source_tree_snapshot(&old.root), before);
+}
+
+#[test]
+fn broken_built_in_associations_stay_in_the_receipt_without_blocking_import() {
+    use serde_json::json;
+
+    let old = fixture::build();
+    let generic = format!("system:generic-association:{BOOK}");
+    let broken = [
+        (
+            "rel-missing-note",
+            "library_item",
+            "old-note",
+            CHAPTER,
+            "relation-missing-entry-dropped",
+        ),
+        (
+            "rel-missing-chapter",
+            "library_item",
+            NOTE,
+            "old-chapter",
+            "relation-missing-entry-dropped",
+        ),
+        (
+            "rel-self",
+            "node",
+            CHAPTER,
+            CHAPTER,
+            "relation-self-end-dropped",
+        ),
+    ];
+    let conn = rusqlite::Connection::open(&old.db).unwrap();
+    for (relation, from_kind, from, to, _) in broken {
+        conn.execute(
+            "INSERT INTO entity_relation (id, project_id, from_kind, from_id, to_kind, to_id, relation_type_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'node', ?5, ?6, ?7, ?7)",
+            rusqlite::params![relation, BOOK, from_kind, from, to, generic, T0],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    let before = source_tree_snapshot(&old.root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let (outcome, _) = run::import(&old.db, &root, &options(&old)).unwrap();
+    let Outcome::Imported(receipt) = outcome else {
+        panic!("expected imported")
+    };
+    let record = &receipt.books[0];
+    assert_eq!(record.status, "imported");
+    assert_eq!(
+        record.notes.0.get("relation-missing-entry-dropped"),
+        Some(&2)
+    );
+    assert_eq!(record.notes.0.get("relation-self-end-dropped"), Some(&1));
+    for (relation, from_kind, from, to, reason) in broken {
+        let (_, _, _, raw) = receipt
+            .originals
+            .iter()
+            .find(|(collection, id, field, _)| {
+                collection == "relations" && id == relation && field == "dropped"
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(raw).unwrap(),
+            json!({
+                "reason":reason, "relationType":generic, "from":{"kind":from_kind,"id":from},
+                "to":{"kind":"node","id":to}, "createdAt":T0,
+            })
+        );
+    }
+    let lib = open(&root);
+    let bytes = lib
+        .load_copy(&format!("book:{BOOK}"))
+        .unwrap()
+        .export(loro::ExportMode::Snapshot)
+        .unwrap();
+    let book =
+        BookDocV3::load(BookId::parse(BOOK).unwrap(), random_device_peer(), &[bytes]).unwrap();
+    let view = book.view();
+    let rows = view.relations_raw();
+    assert_eq!(rows.len(), 2);
+    let row = rows
+        .iter()
+        .find(|row| view.relation_type_raw(&row.relation_type).unwrap().name == "关联")
+        .unwrap();
+    assert_eq!(row.left, BTreeSet::from([eid(NOTE)]));
+    assert_eq!(row.right, BTreeSet::from([eid(CHAPTER)]));
+    lib.close().unwrap();
+    assert_eq!(source_tree_snapshot(&old.root), before);
+}
+
+#[test]
 fn interrupted_v3_import_resumes_with_the_same_policy_and_rejects_another_path() {
     let old = fixture::build();
     let temp = tempfile::tempdir().unwrap();
@@ -1338,111 +1671,6 @@ fn interrupted_v3_import_resumes_with_the_same_policy_and_rejects_another_path()
     let chapter = adapter::body_id(CHAPTER, MOD_PROSE);
     assert_eq!(lib.history(&chapter.to_string()).unwrap().len(), 3);
     lib.close().unwrap();
-}
-
-#[test]
-fn ambiguous_or_unsupported_sources_stop_before_v3_writes() {
-    let cases = [
-        (
-            "UPDATE drift_group SET parent_group_id=id",
-            "source-tree-cycle",
-        ),
-        (
-            "UPDATE book_act SET start_order=0",
-            "duplicate-act-boundary",
-        ),
-        (
-            "UPDATE book_node SET book_order=NULL WHERE kind='chapter'",
-            "chapter-without-book-order",
-        ),
-        (
-            "UPDATE book_node SET book_order=4 WHERE kind='drift'",
-            "idea-has-legacy-book-order",
-        ),
-        (
-            "UPDATE element SET kv_json='{broken'",
-            "unreadable-source-kv-projection",
-        ),
-        (
-            "UPDATE storylines SET node_content_template_json='{broken'",
-            "unreadable-source-template",
-        ),
-        (
-            "UPDATE entity_relation SET from_id='missing' WHERE id='rel-1'",
-            "invalid-or-duplicate-source-relation",
-        ),
-        (
-            "UPDATE comment SET target_id='missing' WHERE kind='note' AND target_kind='node'",
-            "comment-target-missing-or-trashed",
-        ),
-        (
-            "UPDATE timeline_marker SET drift_node_id='missing'",
-            "pin-binding-missing-idea",
-        ),
-        (
-            "UPDATE entity_snapshot_history SET meta_json='{broken' WHERE id='h-1'",
-            "unreadable-history-metadata",
-        ),
-        (
-            "UPDATE entity_snapshot_history SET meta_json='{\"writingStatus\":\"drifting\"}' WHERE id='h-1'",
-            "incompatible-history-node-status",
-        ),
-        (
-            "UPDATE entity_snapshot_history SET content_json=NULL WHERE id='h-1'",
-            "history-preview-missing",
-        ),
-        (
-            "UPDATE entity_snapshot_history SET entity_id='missing' WHERE id='h-1'",
-            "orphan-history-source",
-        ),
-    ];
-    for (sql, code) in cases {
-        let old = fixture::build();
-        let c = rusqlite::Connection::open(&old.db).unwrap();
-        c.pragma_update(None, "foreign_keys", false).unwrap();
-        c.execute(sql, []).unwrap();
-        drop(c);
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("library");
-        let error = run::import(&old.db, &root, &options(&old)).unwrap_err();
-        assert!(
-            matches!(&error,dr_import_v1::ImportError::V3Pending(p) if p.iter().any(|p| p.code == code)),
-            "{sql}: {error}"
-        );
-        assert!(!root.join("library.sqlite").exists());
-    }
-}
-
-#[test]
-fn duplicate_historical_values_do_not_overwrite_one_structured_field() {
-    use serde_json::json;
-    for (entity_kind, entity_id, metadata, code) in [
-        (
-            "element",
-            ELEMENT,
-            json!({"kvJson":json!([{"key":"年龄","value":"1"},{"key":"年龄","value":"2"}]).to_string()}),
-            "duplicate-history-value-for-template-field",
-        ),
-        (
-            "category",
-            CATEGORY,
-            json!({"elementTemplateKvJson":json!([{"key":"年龄","value":""},{"key":"年龄","value":""}]).to_string()}),
-            "ambiguous-history-template-field",
-        ),
-    ] {
-        let old = fixture::build();
-        let c = rusqlite::Connection::open(&old.db).unwrap();
-        c.execute("UPDATE entity_snapshot_history SET entity_kind=?1,entity_id=?2,meta_json=?3 WHERE id='h-3'",rusqlite::params![entity_kind,entity_id,metadata.to_string()]).unwrap();
-        drop(c);
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("library");
-        let error = run::import(&old.db, &root, &options(&old)).unwrap_err();
-        assert!(
-            matches!(&error,dr_import_v1::ImportError::V3Pending(p) if p.iter().any(|p| p.code == code)),
-            "{error}"
-        );
-        assert!(!root.join("library.sqlite").exists());
-    }
 }
 
 #[test]
@@ -1505,7 +1733,7 @@ fn the_development_cli_exposes_v3_preflight_and_imports_default_acts() {
     let blocked = fixture::build();
     let c = rusqlite::Connection::open(&blocked.db).unwrap();
     c.execute(
-        "UPDATE book_act SET drift_node_id = ?1",
+        "UPDATE node_content SET content_json = '{broken' WHERE node_id = ?1",
         rusqlite::params![CHAPTER],
     )
     .unwrap();
@@ -1517,7 +1745,9 @@ fn the_development_cli_exposes_v3_preflight_and_imports_default_acts() {
         .arg(&blocked.db)
         .arg("--to")
         .arg(&blocked_root)
-        .args(["--v3", "--no-index"])
+        // The broken cache also breaks its handoff proof; the gate is not
+        // what this checks.
+        .args(["--v3", "--no-index", "--accept"])
         .output()
         .unwrap();
     assert!(
@@ -1532,7 +1762,7 @@ fn the_development_cli_exposes_v3_preflight_and_imports_default_acts() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|p| p["code"] == "act-binding-not-an-idea")
+            .any(|p| p["code"] == "unreadable-source-prose")
     );
     assert!(!blocked_root.join("library.sqlite").exists());
 
@@ -1554,107 +1784,6 @@ fn the_development_cli_exposes_v3_preflight_and_imports_default_acts() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["outcome"], "imported");
     assert!(root.join("library.sqlite").exists());
-}
-
-#[test]
-fn unsupported_prose_links_and_table_marks_remain_in_the_source_and_stop_import() {
-    use serde_json::json;
-    for (body, code) in [
-        (
-            json!({
-                "type": "doc",
-                "content": [{
-                    "type": "paragraph",
-                    "attrs": {"id": "e-p1"},
-                    "content": [{
-                        "type": "text",
-                        "text": "批注链接",
-                        "marks": [{"type": "entityLink", "attrs": {"targetKind": "comment", "targetId": COMMENT}}]
-                    }]
-                }]
-            }),
-            "unsupported-entity-link-target-kind",
-        ),
-        (
-            json!({
-                "type": "doc",
-                "content": [{
-                    "type": "paragraph",
-                    "attrs": {"id": "e-p1"},
-                    "content": [{
-                        "type": "text",
-                        "text": "非法模块标识",
-                        "marks": [{"type": "entityLink", "attrs": {"targetKind": "library_item", "targetId": NOTE, "targetModule": "bad/module"}}]
-                    }]
-                }]
-            }),
-            "invalid-source-entity-link",
-        ),
-        (
-            json!({
-                "type": "doc",
-                "content": [{
-                    "type": "table",
-                    "content": [{
-                        "type": "tableRow",
-                        "content": [{
-                            "type": "tableCell",
-                            "content": [{
-                                "type": "paragraph",
-                                "content": [{
-                                    "type": "text",
-                                    "text": "正文表格禁未知标记",
-                                    "marks": [{"type": "subscript"}]
-                                }]
-                            }]
-                        }]
-                    }]
-                }]
-            }),
-            "unsupported-table-cell-mark",
-        ),
-        (
-            json!({
-                "type": "doc",
-                "content": [{
-                    "type": "table",
-                    "content": [{
-                        "type": "tableRow",
-                        "content": [{
-                            "type": "tableCell",
-                            "content": [{
-                                "type": "codeBlock",
-                                "attrs": {"language": "rust"},
-                                "content": [{"type": "text", "text": "fn main() {}"}]
-                            }]
-                        }]
-                    }]
-                }]
-            }),
-            "unsupported-table-cell-content",
-        ),
-    ] {
-        let old = fixture::build();
-        let c = rusqlite::Connection::open(&old.db).unwrap();
-        c.execute(
-            "UPDATE element SET content_json=?1 WHERE id=?2",
-            rusqlite::params![body.to_string(), ELEMENT],
-        )
-        .unwrap();
-        drop(c);
-        let before = source_tree_snapshot(&old.root);
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("library");
-        let mut options = options(&old);
-        options.accept = dr_import_v1::gate::Accept::EVERYTHING;
-        let error = run::import(&old.db, &root, &options).unwrap_err();
-        assert!(
-            matches!(&error, dr_import_v1::ImportError::V3Pending(p) if p.iter().any(|p| p.code == code)),
-            "{error}"
-        );
-        assert!(!root.join("library.sqlite").exists());
-        assert_eq!(before, source_tree_snapshot(&old.root));
-    }
 }
 
 fn source_tree_snapshot(
@@ -1816,6 +1945,8 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
         BookDocV3::load(BookId::parse(BOOK).unwrap(), random_device_peer(), &[bytes]).unwrap();
     compare(&book.view(), &expected, &lib);
 
+    // A link to a note, a storyline or a category was picked in 0.1: it is
+    // recorded as manual (`kernel-v5.md` §16 「从 0.1 导入」).
     let elem_doc_id = adapter::body_id(ELEMENT, MOD_PROSE);
     let elem_doc = load_prose(&lib, &elem_doc_id);
     assert_eq!(
@@ -1829,6 +1960,7 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                     module: None,
                     block: None,
                     end_block: None,
+                    manual: true,
                 }
             ),
             (
@@ -1839,6 +1971,7 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                     module: Some(mid(MOD_PROSE)),
                     block: Some(BlockId::parse("q1").unwrap()),
                     end_block: Some(BlockId::parse("q2").unwrap()),
+                    manual: false,
                 }
             ),
             (
@@ -1849,6 +1982,7 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                     module: Some(mid(MOD_DESCRIPTION)),
                     block: Some(BlockId::parse("s-p1").unwrap()),
                     end_block: None,
+                    manual: true,
                 }
             ),
             (
@@ -1859,6 +1993,7 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                     module: Some(mid(MOD_DESCRIPTION)),
                     block: None,
                     end_block: None,
+                    manual: true,
                 }
             ),
         ]
@@ -1885,6 +2020,7 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                 module: None,
                 block: None,
                 end_block: None,
+                manual: true,
             }
         )]
     );
@@ -1907,6 +2043,7 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                     module: None,
                     block: None,
                     end_block: None,
+                    manual: true,
                 }
             ),
             (
@@ -1917,9 +2054,182 @@ fn legacy_entity_links_adapt_losslessly_to_v3_across_bodies_templates_and_histor
                     module: Some(mid(MOD_PROSE)),
                     block: Some(BlockId::parse("p1").unwrap()),
                     end_block: None,
+                    manual: false,
                 }
             ),
         ]
+    );
+    lib.close().unwrap();
+}
+
+/// `kernel-v5.md` §16 「从 0.1 导入」: what 0.1 linked by itself (every
+/// element, chapter and idea) comes in with its 「自动链接」 on, everything
+/// else off. A link 0.1 drew to an element, a chapter or an idea is
+/// automatic, as 0.1 made it; one to a text material's note, a storyline or
+/// a category could only have been picked by the author, so it comes in
+/// recorded as picked and shows as it did, the switch off — in the prose, a
+/// table cell or a TODO projected from a line.
+#[test]
+fn imported_entries_keep_linking_as_0_1_linked_them() {
+    use serde_json::json;
+
+    let link = |text: &str, kind: &str, id: &str| {
+        json!({"type": "text", "text": text,
+            "marks": [{"type": "entityLink", "attrs": {"targetKind": kind, "targetId": id}}]})
+    };
+    let old = fixture::build();
+    let live = json!({
+        "type": "doc",
+        "content": [{
+            "type": "paragraph",
+            "attrs": {"id": "e-p1"},
+            "content": [
+                link("札记", "library_item", NOTE),
+                {"type": "text", "text": "与"},
+                link("第一章", "node", CHAPTER),
+                {"type": "text", "text": "及"},
+                link("主线", "storyline", STORYLINE),
+                {"type": "text", "text": "和"},
+                link("分类", "category", CATEGORY),
+                {"type": "text", "text": "、"},
+                link("构想", "node", IDEA)
+            ]
+        }, {
+            "type": "table",
+            "attrs": {"id": "e-t"},
+            "content": [{"type": "tableRow", "content": [
+                {"type": "tableCell", "content": [{"type": "paragraph", "content": [link("主线", "storyline", STORYLINE)]}]},
+                {"type": "tableCell", "content": [{"type": "paragraph", "content": [link("第一章", "node", CHAPTER)]}]}
+            ]}]
+        }]
+    });
+    // The note's checklist item, a TODO in 0.1: its comment follows the line.
+    let note = json!({
+        "type": "doc",
+        "content": [{"type": "taskList", "attrs": {"id": "tl"}, "content": [{
+            "type": "taskItem",
+            "attrs": {"id": "ti1", "checked": false, "todoId": NOTE_TODO},
+            "content": [{"type": "paragraph", "attrs": {"id": "tp1"}, "content": [
+                {"type": "text", "text": "核对"},
+                link("主线", "storyline", STORYLINE),
+                {"type": "text", "text": "里的称呼"}
+            ]}]
+        }]}]
+    });
+    let c = rusqlite::Connection::open(&old.db).unwrap();
+    c.execute(
+        "UPDATE element SET content_json=?1 WHERE id=?2",
+        rusqlite::params![live.to_string(), ELEMENT],
+    )
+    .unwrap();
+    c.execute(
+        "UPDATE library_item SET body_json=?1 WHERE id=?2",
+        rusqlite::params![note.to_string(), NOTE],
+    )
+    .unwrap();
+    drop(c);
+    let before = source_tree_snapshot(&old.root);
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("library");
+    let mut opts = options(&old);
+    opts.accept = dr_import_v1::gate::Accept::EVERYTHING;
+    let (outcome, _) = run::import(&old.db, &root, &opts).unwrap();
+    assert!(matches!(outcome, Outcome::Imported(_)));
+    // The source's bytes and times are left as they were.
+    assert_eq!(before, source_tree_snapshot(&old.root));
+
+    let lib = open(&root);
+    let bytes = lib
+        .load_copy(&format!("book:{BOOK}"))
+        .unwrap()
+        .export(loro::ExportMode::Snapshot)
+        .unwrap();
+    let book =
+        BookDocV3::load(BookId::parse(BOOK).unwrap(), random_device_peer(), &[bytes]).unwrap();
+    let view = book.view();
+    let switch = |id: &str| view.entry_raw(&eid(id)).unwrap().auto_link;
+    for id in [ELEMENT, CHAPTER, IDEA] {
+        assert!(switch(id), "{id} linked by itself in 0.1");
+    }
+    for id in [NOTE, STORYLINE, CATEGORY] {
+        assert!(!switch(id), "{id} was not linked by itself in 0.1");
+    }
+    // Every entry of another kind is off: the roots, groups and the rest.
+    for e in view.entries_raw() {
+        let linked_kind = e.template.as_ref().is_some_and(|t| {
+            [TPL_CHAPTER, TPL_IDEA, TPL_ELEMENT].contains(&t.as_str())
+                || t.as_str().starts_with("import-category-")
+        });
+        if !linked_kind {
+            assert!(!e.auto_link, "{} ({:?})", e.title, e.template);
+        }
+    }
+    // The links: automatic to what 0.1 linked by itself, picked to the
+    // rest; every one shows as 0.1 showed it, the setting on or off for the
+    // picked ones.
+    let states = LinkEntries::of(view.graph().entries.values());
+    let picked = |id: &str| [NOTE, STORYLINE, CATEGORY].contains(&id);
+    let check = |links: Vec<(String, bool)>| {
+        for (target, manual) in &links {
+            assert_eq!(*manual, picked(target), "{target}");
+            assert_eq!(
+                states.show(target, *manual, true),
+                LinkShow::Live,
+                "{target}"
+            );
+            if *manual {
+                assert_eq!(states.show(target, *manual, false), LinkShow::Live);
+            }
+        }
+        links.into_iter().map(|(t, _)| t).collect::<Vec<_>>()
+    };
+    let doc = load_prose(&lib, &adapter::body_id(ELEMENT, MOD_PROSE));
+    let prose: Vec<(String, bool)> = doc
+        .view()
+        .entity_links_v3()
+        .into_iter()
+        .map(|(_, l)| (l.target, l.manual))
+        .collect();
+    assert_eq!(
+        check(prose),
+        [NOTE, CHAPTER, STORYLINE, CATEGORY, IDEA].map(str::to_owned)
+    );
+    // The table's cells.
+    let view_doc = doc.view();
+    let (embed, rows, cols) = view_doc
+        .paragraphs()
+        .find_map(|p| match view_doc.embed(p.embed()?)? {
+            dr_doc::prose::EmbedView::Table { id, rows, cols, .. } => Some((id, rows, cols)),
+            _ => None,
+        })
+        .expect("the element's table");
+    let mut cells = Vec::new();
+    for r in &rows {
+        for c in &cols {
+            for (_, l) in view_doc
+                .table_cell_entity_links_v3(&embed, &r.id, &c.id)
+                .unwrap_or_default()
+            {
+                cells.push((l.target, l.manual));
+            }
+        }
+    }
+    assert_eq!(check(cells), [STORYLINE, CHAPTER].map(str::to_owned));
+    // The TODO projected from the note's line.
+    let todo = view
+        .comments()
+        .into_iter()
+        .find(|c| c.body.text.contains("里的称呼"))
+        .expect("the note's TODO");
+    assert_eq!(
+        check(
+            todo.body
+                .links
+                .iter()
+                .map(|l| (l.entry.to_string(), l.manual))
+                .collect()
+        ),
+        [STORYLINE.to_owned()]
     );
     lib.close().unwrap();
 }
@@ -2245,6 +2555,8 @@ fn marked_and_linked_legacy_table_cells_import_losslessly_across_profiles_templa
     compare(&book.view(), &expected, &lib);
 
     // 1. Live Prose-profile element table cell preserves bold, marked hardBreak, underline+link, joined paragraph break, and strike+material/block links!
+    // A link to a note, a storyline or a category was picked in 0.1: it is
+    // recorded as manual (`kernel-v5.md` §16 「从 0.1 导入」).
     let elem_doc_id = adapter::body_id(ELEMENT, MOD_PROSE);
     let elem_doc = load_prose(&lib, &elem_doc_id);
     let tbl_elem = EmbedId::parse("tbl-elem").unwrap();
@@ -2274,6 +2586,7 @@ fn marked_and_linked_legacy_table_cells_import_losslessly_across_profiles_templa
                     module: Some(mid(MOD_PROSE)),
                     block: Some(BlockId::parse("q1").unwrap()),
                     end_block: Some(BlockId::parse("q2").unwrap()),
+                    manual: false,
                 }
             ),
             (
@@ -2284,6 +2597,7 @@ fn marked_and_linked_legacy_table_cells_import_losslessly_across_profiles_templa
                     module: None,
                     block: None,
                     end_block: None,
+                    manual: true,
                 }
             ),
         ])
@@ -2327,6 +2641,7 @@ fn marked_and_linked_legacy_table_cells_import_losslessly_across_profiles_templa
                 module: Some(mid(MOD_PROSE)),
                 block: None,
                 end_block: None,
+                manual: false,
             }
         )])
     );
@@ -2353,6 +2668,7 @@ fn marked_and_linked_legacy_table_cells_import_losslessly_across_profiles_templa
                 module: Some(mid(MOD_PROSE)),
                 block: Some(BlockId::parse("tbl-elem").unwrap()),
                 end_block: None,
+                manual: false,
             }
         )])
     );
@@ -3252,9 +3568,10 @@ fn act_track_imports_all_eight_cases_preserves_color_and_leaves_source_untouched
     // second act creates synth_children[3] at (50.0, Some(4.0)).
     assert_eq!(placement_of(&eid(IDEA_SHARED)), Some((42.0, Some(4.0))));
     assert_eq!(placement_of(&synth_children[3].id), Some((50.0, Some(4.0))));
-    // Case 5 (`空幕`) & Case 6 (`章节没有位置`): auto-placed at scale end (`VIEW-LANE-MEMBERS-PLACED`).
-    assert_eq!(placement_of(&synth_children[4].id), Some((61.0, None)));
-    assert_eq!(placement_of(&synth_children[5].id), Some((62.0, None)));
+    // Case 5 (`空幕`) & Case 6 (`章节没有位置`): auto-placed at scale end (`VIEW-LANE-MEMBERS-PLACED`):
+    // after the last card as drawn (the chapter at 60.0, no span, 4 wide), five apart.
+    assert_eq!(placement_of(&synth_children[4].id), Some((65.0, None)));
+    assert_eq!(placement_of(&synth_children[5].id), Some((70.0, None)));
     // Case 7 (`构想原来就有位置`): keeps original (12.0, None) without overwriting with (60.0, Some(4.0))!
     assert_eq!(placement_of(&eid(IDEA)), Some((12.0, None)));
 
@@ -3322,16 +3639,110 @@ fn act_track_imports_all_eight_cases_preserves_color_and_leaves_source_untouched
     assert_eq!(text(&cleaf, "act_color").as_deref(), Some("#336699"));
 }
 
+/// 0.1 chapters on a storyline with no narrative position
+/// (`book_node.narrative_order` NULL) go after the last card on the scale, a
+/// card's width plus one apart, so the timeline does not draw them on top of
+/// each other (`VIEW-LANE-MEMBERS-PLACED`, `kernel-v5.md` §4).
+#[test]
+fn chapters_without_a_narrative_position_are_placed_a_card_apart_after_the_last_card() {
+    let mut seeded = dr_samples::a_q().unwrap();
+    let chapters: Vec<_> = seeded.book.view().chapters();
+    assert_eq!(chapters.len(), 9);
+    // The first three keep their places (10, 20, 30, all in the first act);
+    // the other six never had one.
+    let unplaced: Vec<EntryId> = chapters[3..].iter().map(|c| eid(c.id.as_str())).collect();
+    let ids: Vec<_> = chapters[3..].iter().map(|c| c.id.clone()).collect();
+    seeded
+        .book
+        .edit(dr_model::Origin::Import, |t| {
+            for id in &ids {
+                t.node(id)?.narrative_order(None)?;
+            }
+            Ok(())
+        })
+        .0
+        .unwrap();
+    assert!(
+        seeded.book.view().chapters()[3..]
+            .iter()
+            .all(|c| c.narrative_order.is_none())
+    );
+    let mut doc = BookDocV3::create(seeded.book.book_id().clone(), random_device_peer()).unwrap();
+    doc.edit(dr_model::Origin::Import, |t| {
+        adapter::sync_catalog(
+            t,
+            &seeded.book.view(),
+            &MappingChoices::default(),
+            &adapter::ProjectedLines::default(),
+        )
+    })
+    .0
+    .unwrap();
+    let view = doc.view();
+    adapter::validate(&view).unwrap();
+    let timeline = &view.timeline_views_raw()[0];
+    let at = |id: &EntryId| {
+        let p = timeline
+            .placements
+            .iter()
+            .find(|p| &p.entry == id)
+            .unwrap_or_else(|| panic!("{id} is on the scale"));
+        (p.at, p.span)
+    };
+    for (chapter, expected) in chapters[..3].iter().zip([10.0, 20.0, 30.0]) {
+        assert_eq!(at(&eid(chapter.id.as_str())), (expected, None));
+    }
+    // The first act spans its placed chapters as drawn (10 to 34); the
+    // second has none, so it too goes to the end, before the chapters.
+    let track = view.root_entry_by_template(&tid(TPL_ACT_TRACK)).unwrap();
+    let act = |name: &str| {
+        view.children_of(Some(&track.id))
+            .into_iter()
+            .find(|e| e.title == name)
+            .unwrap_or_else(|| panic!("act {name}"))
+            .id
+    };
+    assert_eq!(at(&act("上 未庄")), (10.0, Some(24.0)));
+    assert_eq!(at(&act("下 革命")), (35.0, None));
+    let mut made_up: Vec<(f64, Option<f64>)> = unplaced.iter().map(at).collect();
+    made_up.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        made_up,
+        [40.0, 45.0, 50.0, 55.0, 60.0, 65.0].map(|a| (a, None))
+    );
+    // No two cards without a span are closer than the width they are drawn.
+    let mut spanless: Vec<f64> = timeline
+        .placements
+        .iter()
+        .filter(|p| p.span.is_none())
+        .map(|p| p.at)
+        .collect();
+    spanless.sort_by(f64::total_cmp);
+    assert_eq!(spanless.len(), 3 + 1 + 6);
+    for pair in spanless.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= DEFAULT_PLACEMENT_SPAN,
+            "cards at {} and {} overlap",
+            pair[0],
+            pair[1]
+        );
+    }
+}
+
 #[test]
 fn unified_entry_v4_side_documents_summary_copy_and_format3_resume_guard() {
-    // 1. Even when a 0.1 book has zero writing_day rows, both `stats:<book>` and
-    //    `checkpoints:<book>` are stored at their deterministic genesis only,
-    //    `summary_zh` reflects the unified-entry model without retired template
-    //    split terms, and the source directory stays untouched (bytes + mtime).
+    // 1. Even when a 0.1 book has zero writing_day rows and zero snapshot
+    //    history rows, both `stats:<book>` and `checkpoints:<book>` are
+    //    stored at their deterministic genesis only, `summary_zh` reflects
+    //    the unified-entry model without retired template split terms, and
+    //    the source directory stays untouched (bytes + mtime). (A book with
+    //    history gets one checkpoint per row: `compare`.)
     let old = fixture::build();
     {
         let c = rusqlite::Connection::open(&old.db).unwrap();
         c.execute("DELETE FROM writing_day", []).unwrap();
+        c.execute("DELETE FROM entity_snapshot_history", [])
+            .unwrap();
     }
     let before = source_tree_snapshot(&old.root);
     let temp = tempfile::tempdir().unwrap();
@@ -3799,8 +4210,6 @@ fn asset_import_keeps_comments_and_file_links_and_reports_retired_relation_ends(
         "relation-comment-end-dropped",
         "relation-patch-end-dropped",
         "built-in-relation-type-dropped",
-        // The fixture's note → chapter relation under the built-in type.
-        "relation-built-in-entries-dropped",
     ] {
         assert_eq!(book1_rec.notes.0.get(code), Some(&1), "{code}");
     }
@@ -3825,11 +4234,11 @@ fn asset_import_keeps_comments_and_file_links_and_reports_retired_relation_ends(
         "批注的关系",
         "待办的关系",
         "补丁的关系",
-        "两头都是条目的关系",
     ] {
         assert!(summary_md.contains(label), "{label}");
     }
     assert!(summary_md.contains("缺图"));
+    assert!(!summary_md.contains("两头都是条目的关系没有导入"));
     assert!(summary_md.contains("批注的优先级没有导入"));
 
     // 5. Project with zero text materials does NOT create a "文本素材" top-level entry.

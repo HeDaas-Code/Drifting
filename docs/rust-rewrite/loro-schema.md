@@ -5,7 +5,7 @@
 - 正式实现：`next/crates/dr-doc/`（类型化的书目文档、正文文档和对话文档）和 `next/crates/dr-model/`（领域类型、不变量清单），说明见 [foundations/f1-model-doc.md](foundations/f1-model-doc.md)。
 - 探针的实现和测试：`next/spikes/loro-model/`（包名 `loro-model-spike`），只读保留。
 - 测量和结论：[spikes/p0-c-loro.md](spikes/p0-c-loro.md)。
-- Loro 精确钉在 `=1.17.1`。
+- Loro 精确钉在 `=1.18.0`（`loro-common` 同步钉在 `=1.18.0`）。
 
 ## 一句话
 
@@ -31,6 +31,7 @@
 | 快照点清单（书目格式 4 起） | `checkpoints:<书 id>` | 1，建书时就建 |
 | 画布坐标（书目格式 5 起） | `layout:<书 id>` | 1，建书时就建 |
 | 我的项目模板（格式 5 起） | `project-template:<模板 id>` | 每份我的模板 1；书库级文档（`book_id` 为空），不属于任何书 |
+| 我的模块（2026-11-24 起） | `module:<模块 id>` | 每个我的模块 1；书库级文档（`book_id` 为空），不属于任何书（见文末「我的模块文档」） |
 
 - 沿用实体的 id 在旧库导入后不变；新建的条目（包括默认根与分类）生成 UUIDv7，新增映射遵循导入方案。文档 id 在整个库中唯一；v3 模板正文必须包含书 id。
 - 格式 5 起正文文档只有一种编辑配置（`ProseProfile::Prose`）：原来仅素材笔记支持的列表、任务、代码块、提示框、高亮、行内代码、表格与文件嵌入对所有条目正文和模板正文初值开放。
@@ -164,7 +165,7 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
 | --- | --- | --- | --- |
 | `bold` `italic` `underline` `strike` | true | After | 都有 |
 | `link` | 网址 | None | 都有 |
-| `entity:<目标 id>` | `{kind, block?, end_block?}`；v3 另有 `module?` | None（按前缀 `entity` 配置） | 都有 |
+| `entity:<目标 id>` | `{kind, block?, end_block?}`；v3 另有 `module?`、`manual?` | None（按前缀 `entity` 配置） | 都有 |
 | `highlight` | 颜色 | None | 都有（格式 5 起） |
 | `code` | true | None | 都有（格式 5 起） |
 | `embed` | 嵌入 id | None | 都有（只打在 U+FFFC 上） |
@@ -190,7 +191,7 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
 
 ### 人物链接
 
-- 键是 `entity:<目标 id>`，一个目标一个键。值是映射：v2.2 的 `kind` 为 `element`、`node`、`storyline`、`category`；链到章节里一段范围时再加 `block` 和 `end_block`（沿用旧版 `targetBlockId` / `targetEndBlockId`）。格式 5 的显式接口 `dr_model::v3::EntityLinkV3`／`dr_doc::prose::v3` 接受两种目标：`kind = entry`（条目；指定正文再加独立的 `module`，`block`／`end_block` 仍为独立字段）和 `kind = asset`（素材库里的文件，2026-11-15 起；不带 `module`、`block`、`end_block`）。通用自动链接只链条目。链到文件的链接也记进本机索引（`RefKind::Link`，`target_kind = "asset"`），是文件的一处「用在哪」；文件在最近删除里或不在时，链接读作普通文字的样子（`prose.shape` 的 `missing_links`），数据留着，恢复后回来。0.1 导入时指向图片和 PDF 素材的链接导成指向那个文件的链接；素材没有文件的，才转为普通文字并记入报告。旧共享 `EntityLink` 与源回放接口仅留作 0.1 导入边界。v3 编码、复制保留原始标记的未知字段，模板正文与表格格子使用 `insert_copy_v3`；具体入口及消费边界见 [F3 v3 正文链接接口](foundations/f3-workspace.md#k2-v3-正文链接接口2026-11-10g1-待协调-2)。
+- 键是 `entity:<目标 id>`，一个目标一个键。值是映射：v2.2 的 `kind` 为 `element`、`node`、`storyline`、`category`；链到章节里一段范围时再加 `block` 和 `end_block`（沿用旧版 `targetBlockId` / `targetEndBlockId`）。格式 5 的显式接口 `dr_model::v3::EntityLinkV3`／`dr_doc::prose::v3` 接受两种目标：`kind = entry`（条目；指定正文再加独立的 `module`，`block`／`end_block` 仍为独立字段）和 `kind = asset`（素材库里的文件，2026-11-15 起；不带 `module`、`block`、`end_block`）。通用自动链接只链条目。`manual = true`（2026-11-24 起）：作者用 @ 挑的链接，不受「自动链接」的开关影响，自动链接的规则不动它（不是只有 `kind` 一个键的「裸」条目链接）；没有这个键的，包括之前写下的所有链接，都是自动的；不认识这个键的版本照样保留它（编码时只替换自己认识的字段）。链到文件的链接不带它。链到条目的链接在本机索引里分开记：自动的 `RefKind::Link`，手动的 `RefKind::Mention`。链到文件的链接也记进本机索引（`RefKind::Link`，`target_kind = "asset"`），是文件的一处「用在哪」；文件在最近删除里或不在时，链接读作普通文字的样子（`prose.shape` 的 `missing_links`），数据留着，恢复后回来。0.1 导入时指向图片和 PDF 素材的链接导成指向那个文件的链接；素材没有文件的，才转为普通文字并记入报告。旧共享 `EntityLink` 与源回放接口仅留作 0.1 导入边界。v3 编码、复制保留原始标记的未知字段，模板正文与表格格子使用 `insert_copy_v3`；具体入口及消费边界见 [F3 v3 正文链接接口](foundations/f3-workspace.md#k2-v3-正文链接接口2026-11-10g1-待协调-2)。
 - ExpandType `None`：在链接的前后打字不会扩进链接；在链接中间打字算链接的一部分。
 - **重叠**：不同目标用不同的键，所以可以任意重叠，比如「安娜·卡列尼娜」链一个要素、其中「卡列尼娜」链另一个。v2.2 指向同一目标的两段相邻链接会合成一段。v3 查询还要求 kind、module、block、end_block 一致才合并；原始标记各段的未知数据仍分别保留。
 - 断开链接：`unmark(range, entity:<目标 id>)`。
@@ -216,9 +217,9 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
    - `source`：`{id, version, origin?, name?, credit?}`（内置「写书」模板为 `builtin:novel` 版本 `3`（2026-11-15 DZ 起 `4`：默认 Tab 是「全部」加书稿、构想、要素、故事线，不带名字）、`origin = "builtin"`；从我的模板、模板文件或社区模板新建时一并记下 `origin`、模板名与可选署名 `credit`）；
    - `agent`（子映射 `{name, description, instructions}`）：整本项目的帮手说明（从原「书稿」条目模板挪入）；
    - `book`（可选子映射）：开关 `on` 和两个目标 `word_target`、`daily_word_target`（2026-11-16，任务书 T2）。没有这条记录就是从没开过成书；`on: false` 是关着，两个目标留在记录里，再打开（`on: true`）就回来；读的那一面（`project.get`、成书序列、字数、写作日、帮手的结构说明）把关着的书读作没有成书、不给目标。记录在而没有 `on` 键的读作开着（`on` 之前写的格式 5 开发库）。关、开各写 `on` 这一个键，撤销和条目历史认 `book/on`；第一次打开时整条记录是新建的，认 `book`。成书没有起点（2026-11-15 夜里，任务书 DW）：成书序列总是从根读，先序走整棵树（住着的看「层级」、手动先后（这一层在视图里也一样，2026-11-16 DV 起住着的不上刻度）；挂着的看「收别处的条目」），每条目只收一次，只收「进成书」的正文；App 不给条目编号。原来这里还有 `root`（四种起点），去掉了；更早的书里存着的 `root` 读的时候不管、也不改写。整书视图与成书序列共用同一套遍历规则，从哪打开（根、条目、视图、视图里的一条泳道）是 `dr_model::v3::FlattenFrom`，不存进书里。去掉层级设置里的 `is_manuscript` 和「成书不嵌套」检查；
-   - `tabs`（id → `{pos, mount}`）：左栏自定义 Tab，`mount` 取 `{kind: "root"}`、`{kind: "entry", entry}`、`{kind: "view", view}`、`{kind: "book"}` 四种。`view` 一种 2026-11-16 DV 起不再写：Tab 不能挂视图（作者：「左栏不能挂视图，视图和底栏是绑定的。」），`tab.put` 拒收；书里存着的照样读出来，读作挂的东西不在了（`mount_valid = false`，视图还在也一样），数据不删，能用 `tab.remove` 去掉。Tab 没有名字，叫它挂的东西的名字（2026-11-15 DZ 起不再写 `name`，旧的 `name` 键读的时候不管）。同一样东西只挂一个 Tab：读取时按 `(pos, id)` 排好，挂载重复的只留第一个（`TAB-MOUNT-ONCE`）。挂根的「全部」用固定的 id `tab-all`（`dr_model::v3::ALL_TAB_ID`）；没存挂根的 Tab 时读取补一个、排在最前，`tab.move` 动它时才写进书里（`TAB-ROOT-ALWAYS`）。
+   - `tabs`（id → `{pos, mount, gone_title?}`）：左栏自定义 Tab，`mount` 取 `{kind: "root"}`、`{kind: "entry", entry}`、`{kind: "view", view}`、`{kind: "book"}` 四种。`view` 一种 2026-11-16 DV 起不再写：Tab 不能挂视图（作者：「左栏不能挂视图，视图和底栏是绑定的。」），`tab.put` 拒收；书里存着的照样读出来，读作挂的东西不在了（`mount_valid = false`，视图还在也一样），数据不删，能用 `tab.remove` 去掉。Tab 没有名字，叫它挂的东西的名字（2026-11-15 DZ 起不再写 `name`，旧的 `name` 键读的时候不管）。同一样东西只挂一个 Tab：读取时按 `(pos, id)` 排好，挂载重复的只留第一个（`TAB-MOUNT-ONCE`）。挂根的「全部」用固定的 id `tab-all`（`dr_model::v3::ALL_TAB_ID`）；没存挂根的 Tab 时读取补一个、排在最前，`tab.move` 动它时才写进书里（`TAB-ROOT-ALWAYS`）。`gone_title`（2026-11-21 加）：挂的条目被 `entry.purge` 彻底清除时，同一次提交里写进它的标题；只在书里已经没有这个条目时读，Tab 照样叫这个名字（`TAB-KEEPS-GONE-NAME`，kernel-v5 第 5 节）。
    - **编辑模板的工作区（临时项目）不在书目文档里标记**（DW）：它是一本普通的书（`book:<书>` 加正文和三篇小文档），由书库的本机表 `local_book`（`dr-store` 迁移 `0008`）记下「这本书只在这台设备上」：`book_id`、`note`（工作区存的 JSON：`{template, revision, digest}`，它在编辑哪一份模板、上次和模板一致时的修订号和内容摘要）、`created_ms`。标记在写第一篇文档之前打上；同步读的几张单子都不列它（有本机改动的文档、可以登记的文档、导出的更新、清除记录、要上传的文件字节），一行留着不删（像清除记录一样），所以它的文档清除以后，清除记录也不上传。项目列表（`book.list`、`book.shelf`）不列它，`writing_day.record` 跳过它。放在书目文档里不行：书目文档在 `project.create` 里最后写，正文先写；同步得在打开文档之前就知道。
-3. **视图刻度接管顺序**：`timeline_views`（视图）的刻度是泳道在视图内期间挂在它上面的条目唯一的顺序权威。条目挂上泳道时，自动落在包含该泳道的各活视图刻度末尾（已有最后一格右端 `+ 1.0`，空视图为 `0.0`，见 `timeline_scale_end`）；条目第一次加入某视图作泳道时，挂在它上面的条目按 `memberships.pos` 依次自动落位。在视图内期间不读不写 `memberships.pos`；当泳道离开它所在的**最后一个**活视图（移出泳道或删除视图）时，将该视图刻度上的先后一次性写回 `memberships.pos`，同一次提交、一步撤销。2026-11-16 DV 起泳道只能是开着「收别处的条目」的条目，泳道上只有挂着的：住在泳道下面的条目不上刻度，文件夹里的手动先后一直是它自己的（原来「直接住进作为泳道的层级」也落位、离开时把刻度写回文件夹的手动先后，契约 `VIEW-FOLDER-ORDER-FROM-SCALE`，都去掉了）。书里存着的只开层级的泳道和它下面条目的位置留着，读作不在视图里。2026-11-16 DV2 起这种泳道打开书时清一次（确定性修复，来源 `repair`）：条目连同上面各层都活着、开着层级、关着「收别处的条目」的泳道（`dr_model::v3::is_level_only_lane`）从每个视图里拿掉，连同直接住在它下面、在这个视图别的泳道上没有挂名的条目在这个视图里的 `placements`；别的都不动。清过的书在 `meta` 里记 `level_lanes_cleared = true`（见下面「根容器与身份」），不再清。
+3. **视图刻度接管顺序**：`timeline_views`（视图）的刻度是泳道在视图内期间挂在它上面的条目唯一的顺序权威。条目挂上泳道时，自动落在包含该泳道的各活视图刻度末尾（已有最后一张卡画出来的右端 `+ 1.0`，没记 `span` 的按画出来的 `DEFAULT_PLACEMENT_SPAN` 即 `4.0` 算宽；一次落好几个的前后隔 `PLACEMENT_STEP` 即 `5.0`；空视图为 `0.0`，见 `timeline_scale_end`）；条目第一次加入某视图作泳道时，挂在它上面的条目按 `memberships.pos` 依次自动落位。在视图内期间不读不写 `memberships.pos`；当泳道离开它所在的**最后一个**活视图（移出泳道或删除视图）时，将该视图刻度上的先后一次性写回 `memberships.pos`，同一次提交、一步撤销。2026-11-16 DV 起泳道只能是开着「收别处的条目」的条目，泳道上只有挂着的：住在泳道下面的条目不上刻度，文件夹里的手动先后一直是它自己的（原来「直接住进作为泳道的层级」也落位、离开时把刻度写回文件夹的手动先后，契约 `VIEW-FOLDER-ORDER-FROM-SCALE`，都去掉了）。书里存着的只开层级的泳道和它下面条目的位置留着，读作不在视图里。2026-11-16 DV2 起这种泳道打开书时清一次（确定性修复，来源 `repair`）：条目连同上面各层都活着、开着层级、关着「收别处的条目」的泳道（`dr_model::v3::is_level_only_lane`）从每个视图里拿掉，连同直接住在它下面、在这个视图别的泳道上没有挂名的条目在这个视图里的 `placements`；别的都不动。清过的书在 `meta` 里记 `level_lanes_cleared = true`（见下面「根容器与身份」），不再清。
 4. **批注与待办合并**：`comments` 去掉 `kind`（批注与待办合一）；`origin` 区分 `manual`、`marker`（正文 `TODO:`）、`task`（正文任务清单项）、`agent`、`reader`；`target_kind` 为 `entry` 或 `asset`：
    - 目标为条目时可带任意种类的 `module`，再由结构化 `part` 定位模块内子处（正文锚点与块快照直接存在批注字段上）：字段（`{kind: "field", field: <FieldId>}`，存稳定字段 id，字段改名不丢锚）、键值行（`{kind: "kv_row", row}`）、情节规划格（`{kind: "plot_cell", row, col}`）、补丁（`{kind: "patch", patch}`）、媒体模块里的文件（`{kind: "media", asset, region?}`，2026-11-15 起按文件指：一个文件在一个媒体模块里只出现一次）、正文嵌入（`{kind: "embed", embed, region?}`）；原处删掉后批注保留，读取标出 `target_missing = true`；
    - 目标直接为素材库文件（`target_kind = "asset"`）时，不带条目和模块，`part` 可为 `{kind: "region", region}`（`region` 为 `{page?, x, y, w, h}`）框选图片或 PDF 页上的一块；PDF 上的区域必须带 `page`，图片上的不带。文件在最近删除里时，直接挂在它上面的批注读作找不到原处（`target_missing`）。
@@ -232,6 +233,8 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
    - `Entry.level` 只管下面能不能**住**子条目；`accept`（「收别处的条目」）和 `home`（「新条目住在」）只读条目自己的 `overrides` 与自身模板的 `settings`，不沿树继承，也不要求 `level` 打开；去掉 `lane` 设置（任何开着 `level` 或 `accept` 的活条目都能放进视图当泳道）；其余「下面」的设置（`default_template`、`display`、`auto_link`、`format_shortcuts`）照旧沿祖先继承；
    - **自动链接只看住处**：`is_autolinked` 与 `AutolinkNames` 只检查条目住处所在的有效父链是否解析出 `auto_link = true`，不再看挂名；挂名增删不触发名字冲突检查或正文重扫；
    - **关掉层级开关（`entry.set_level(false)`）**：住在下面的活子孙条目在同一次提交里标记 `deleted_at` 进最近删除，留在原父节点下不搬家，一步撤销全恢复；挂在它上面的记录和它在视图里的泳道身份保持有效。单独恢复（`entry.restore`）时若原父节点已不能住，自动落到往上最近一个开着层级的祖先（没有则落到根）。
+   - **一起进去的一起出来**（2026-11-21，`ENTRY-TRASH-TOGETHER`）：住在下面、`deleted_at` 和它相同的条目是和它一起进最近删除的，恢复时一起回来，清除时一起清除（`dr_model::v3::trashed_with`）；`deleted_at` 不同的是单独进去的，另算。
+   - **彻底清除一个条目（`entry.purge`，2026-11-21）**：只收最近删除里的条目。一次书目提交：挂着它的 Tab 写 `gone_title`；住在它们下面、单独进去的子条目挪到它原来的住处（树节点删掉会带走下面的节点）；删掉 `memberships` 里它们做宿主或成员的记录，别的条目指着它们的 `primary` 清掉；视图里它们的泳道、`placements`、只因它们的泳道才有的位置删掉，绑着它们的时间钉去掉 `entry`；它们的 `patches`、`plot_grids` 和投出来的清单批注（开着的 TODO 标记批注同理）删掉；然后删树节点、修剪关系行（`REL-ROW-SIDES`）。提交以后：它们的 `body:` 文档 `purge_doc`（`purged_doc` 记录随同步走），`layout:<书>` 去掉它们的坐标和它们自己的画布（只在这一步回收），`checkpoints:<书>` 去掉它们的清单。别的批注、别处正文里指着它们的链接、模板和覆盖里的 `home` 原样留着，读的时候当它们不在（`ENTRY-PURGE`）。
 8. **文件、批注两组原型定下的数据改动**（2026-11-15，数据层第八步，`kernel-v5.md` 第 6、7、10–13 节）：
    - **素材夹**：新根 `asset_folders`（mergeable 映射）：素材夹 id（`AssetFolderId`）→ `{name, parent?, pos, deleted_at?, trashed_with?}`，`parent` 缺键是最外层，同一上一级里按 `pos` 手动排（平局按 id）。素材夹套成一棵树，命令层拒绝挪到自己或自己下面（`ASSET-FOLDER-TREE`）；读取时合并出的环不算进了最近删除。`assets` 记所在素材夹 `folder` 和在里面的先后 `pos`；素材夹或它上面的一层进了最近删除时，里面的文件读作不在（`view.assets()` 不列，`assets_raw()` 照列）。
    - **素材夹进最近删除**：`asset_folder.trash` 在同一次提交里给它和里面还活着的文件、素材夹写同一个 `deleted_at`，里面的再写 `trashed_with = <这个素材夹>`，一步撤销；`asset_folder.restore` 只带回 `trashed_with` 是同一批的（自己先进了最近删除的留着），上一级还在最近删除时它落到最外层；单独恢复一个跟着进去的文件，落到最外层、去掉 `trashed_with`。`asset_folder.purge` 清除整棵（记录、指向这些文件的关系、存着它们的图片字段、本书的字节），撤销不会把空文件带回来（`ASSET-FOLDER-TRASH`）。
@@ -247,8 +250,8 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
 | 根容器 | 类型 | 格式 5 内容 |
 | --- | --- | --- |
 | `meta` | LoroMap | 书名、梗概、创建时间、删除时间。创世写 `v = 5`、`book`、`relation_rows = true`。`level_lanes_cleared`（2026-11-16 DV2，布尔，只写 `true`）在旧泳道修复后或写泳道时记一笔 |
-| `project` | LoroMap | 项目定义：`source`（`{id, version, origin?, name?, credit?}`）、`agent`（`{name, description, instructions}`）、`book?`（`on`、`word_target`、`daily_word_target`；关着时目标留着；没有起点）、`tabs`（id → `{pos, mount}`；没有名字，「全部」是 `tab-all`） |
-| `entries` | LoroTree | 条目树；节点 meta 有 `id`、`title`、`mark`、`template`、`level`（缺键读作关）、`overrides`、`fields`、`kv:<模块 id>`、`media:<模块 id>`、`arrangement:<模块 id>`（条目自己的媒体模块摆法）、`primary`、时间戳；没有 `layout` |
+| `project` | LoroMap | 项目定义：`source`（`{id, version, origin?, name?, credit?}`）、`agent`（`{name, description, instructions}`）、`book?`（`on`、`word_target`、`daily_word_target`；关着时目标留着；没有起点）、`tabs`（id → `{pos, mount, gone_title?}`；没有名字，「全部」是 `tab-all`；`gone_title` 只在挂的条目被彻底清除后写） |
+| `entries` | LoroTree | 条目树；节点 meta 有 `id`、`title`、`mark`、`template`、`level`（缺键读作关）、`auto_link`（条目自己的「自动链接」，2026-11-24 起；只写 `true`，缺键读作关）、`overrides`、`fields`、`kv:<模块 id>`、`media:<模块 id>`、`arrangement:<模块 id>`（条目自己的媒体模块摆法）、`module:<模块 id>`（自定义模块的值，2026-11-24 加，见下）、`primary`、时间戳；没有 `layout` |
 | `templates` | LoroMap | 模板 id → `{name, mark, color, agent, modules, level, linkable, settings, verbs, deleted_at}`；`settings` 含 `accept`、`home`、`default_template`、`display`、`auto_link`、`format_shortcuts`，没有 `kind`、`allow`、`lane` |
 | `memberships` | LoroMap | `<宿主条目 id>\|<成员条目 id>` → `{host, member, pos, created_at}`；宿主只要求活着且 `accept` 为真；宿主不在任何活视图里时按 `pos` 排 |
 | `timeline_views` | LoroMap | 视图 id → `{name, pos, lanes, placements, pins, deleted_at}`；泳道条目须活着且开着「收别处的条目」（`accept`；2026-11-16 DV 前是 `level \|\| accept`），在视图内期间刻度 `placements` 是挂在泳道上的条目的唯一顺序权威 |
@@ -260,10 +263,11 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
 | `assets` | LoroMap | 内置素材库文件清单：`kind`、`mime`、`size`、`sha256`、`width?`、`height?`、`name`、`created_at`、`folder?`（素材夹 id）、`pos?`、`deleted_at?`、`trashed_with?` |
 | `asset_folders` | LoroMap | 素材库的素材夹（2026-11-15）：id → `{name, parent?, pos, deleted_at?, trashed_with?}` |
 | `facts`、`memory` | LoroMap | 项目设定与帮手记忆，沿用既有结构 |
+| `modules` | LoroMap | 自定义模块的抄本（2026-11-24 加，[custom-modules.md](custom-modules.md) 第 7 节）：模块 id → 一个值 `{value: <drifting.module 规范化 JSON>, source: "library" \| "template"}`，整个换（自动换、另存一份、放进模板时写）。条目模板里 `kind = "custom"` 的模块在 `config.module` 记它指哪一份；这个模块 `in_book` 恒为 `false` |
 
 没有 `materials`、`material_folders`（格式 5 退役），也没有 `nodes`、`acts`、`storylines`、`elements`、`categories`、`drift_groups`、全书 `time_pins` 这些 v2.2 根。
 
-关系的描述和批注正文在 LoroText 上用 `entity` 标记条目 id。写入对现有字做局部编辑，标记也按变化的范围更新。同一行的投影首次在两台设备上生成时，合并选择一份初始文字和链接，之后的编辑在相同容器中合并。读模型组装文字和 Unicode 标量区间，只有活条目的标记投为链接。关系行也只投活条目，两边都非空才显示。书目保留最近删除的成员供恢复。参见 [RD 交回](kernel-v5.md#rd-交回项目关系与带链接的短文字2026-11-17)。
+关系的描述和批注正文在 LoroText 上用 `entity` 标记条目 id；@ 挑的链接在同样的字上另有 `entity_manual = true`（2026-11-24 起，不在样式表里，和别的未登记键一样不扩展；不认识它的版本照样把链接读成链接，标记留着）。读者照 `dr_model::v3::link_show` 的规矩投：自动的链接，条目自己的「自动链接」关着时投作普通文字。写入对现有字做局部编辑，标记也按变化的范围更新。同一行的投影首次在两台设备上生成时，合并选择一份初始文字和链接，之后的编辑在相同容器中合并。读模型组装文字和 Unicode 标量区间，只有活条目的标记投为链接。关系行也只投活条目，两边都非空才显示。书目保留最近删除的成员供恢复。参见 [RD 交回](kernel-v5.md#rd-交回项目关系与带链接的短文字2026-11-17)。
 
 **文档 id 是全库主键，不能只在书内唯一。** 内置「写书」项目模板每次建书都生成新的条目 id 与视图 id；找根与起始条目通过 `project` 定义或模板结构，不依赖固定条目 id。
 
@@ -305,6 +309,14 @@ H1、H2、H3 三级同等对待，只叫 H1/H2/H3。
 - **导入校验**：`project_template::validate_import` 检查 `meta.v == 1`、`meta.doc` 与文档身份一致，且合并后的模板内容（`payload.record` 里的 `value`，没有时读 `payload.value`）若存在必须通过统一的封闭校验器 `parse_project_template_json`。
 - **直接清除，不进回收站**：`project_template.remove` 直接调用 `purge_doc`，清除记录随书库同步传到其他设备。
 - **不干扰任何书**：没有编辑配置（`DocKind::profile()` 为空），不是书的正文（`is_book_text() == false`），发 `WsEvent::ProjectTemplate`，不计字数、不进搜索索引、不进成书导出与书文件、不进 Markdown 文件夹、不参加任何书的写入守卫。
+
+## 我的模块文档与自定义模块的值（2026-11-24 起）
+
+[custom-modules.md](custom-modules.md) 第 7 节，结论在 [modules/m44-custom-modules.md](modules/m44-custom-modules.md)。书目格式号不变（仍是 5）。
+
+- **`module:<模块 id>`**（`DocId::Module`，存储种类 `module`）：书库级文档，`book_id` 为空，跟着书库同步。创世 `meta.v = 1`、`meta.doc`（创世版本 `1`，时间戳 `0`）。`payload.record` 一个值整个换：`{info: {origin: "own" | "file", created_at?, updated_at?}, value: <drifting.module 规范化 JSON>}`；名字在 `value` 里。导入校验（`custom_module::validate_import`）查 `meta` 和合并后的模块过模块校验器。删除直接 `purge_doc`。不是书的正文，没有编辑配置，没有 `WsEvent`（听存储事件）。
+- **书目文档的 `modules` 根**：见上面「根容器与身份」。抄本的 id 在「我的模块」里有，就跟着它换（打开书时、我的模块在这台设备上改了时、从别的设备同步来时），值不动；没有就不动。
+- **条目里的值** `module:<模板模块 id>`（条目节点 meta 下的可合并映射）：积木 id → 值（布尔、数、字符串、字符串列表）；一串在 `list:<积木 id>`，是可合并的可移动列表，每项一个映射，`id` 是项的 id，其余键同上（串里套串照样）。读的时候按抄本当前的积木读，读不成的不显示也不改；换抄本不碰值。单个条目的撤销照 id 把项对回去，空了的一串保留键（可合并列表删键会带着旧项回来）。书文件导入时，值整个等于要换 id 的条目、文件的 id 才跟着换。
 
 ## 书目文档（v2.2）
 
@@ -494,22 +506,22 @@ sync_doc (doc_id, remote_vv, updated_ms)                   -- 服务器已有到
 - **压缩**：在**同一个事务**里写新快照（`upto_seq` = 当时最大的 `seq`）并删除 `seq <= upto_seq` 的更新。崩溃时要么是旧快照加全部更新，要么是新快照加更新的更新。上传从文档导出 `remote_vv` 之后的改动，和压缩无关。
 - **载入**：先配置样式和时间戳，再在一个读事务里取快照加 `seq > upto_seq` 的更新，一次 `import_batch`（重叠的部分 Loro 会去重），最后设本机对等方。
 - **换代**：库被拷到别的设备（`installation_id` 不同）、或被旧副本盖回（`write_seq` 低于设备在库外记的水位）时，打开时自动换代。
-- **载入前先校验每份字节的校验和**（`LoroDoc::decode_import_blob_meta(bytes, true)`）：Loro 1.17.1 的 `import_batch` 解码时不校验，而它的解码器照字节里的长度申请内存，一份坏字节能让进程申请几十 GB 后被杀（F1 的模糊测试找到的）。单份的 `import` 自己会校验。`dr-doc` 的载入已经这样做，存储层不要绕过它直接导入。
+- **载入前先校验每份字节的校验和**（`LoroDoc::decode_import_blob_meta(bytes, true)`）：Loro 1.17.1 的 `import_batch` 解码时不校验，而它的解码器照字节里的长度申请内存，一份坏字节能让进程申请几十 GB 后被杀（F1 的模糊测试找到的；`loro-dev/loro#1262` 在 1.18.0 已修）。单份的 `import` 自己会校验。`dr-doc` 的载入继续先验校验和做双保险，存储层不要绕过它直接导入。
 - 不做浅快照裁剪（理由见 F2）。来源、活动、历史标签、Agent 结算都依赖完整历史。
 
 ## Agent 写入
 
 - **就地写入**：Agent 的改动是打开的文档上的一次本机提交，origin 和提交信息都是 `agent:<会话>/<轮>`；编辑器的 `UndoManager` 用 `add_exclude_origin_prefix("agent:")` 排除它。作者撤销时不会撤掉 Agent 的字，Agent 的操作会像远端操作一样被合进撤销栈。
 - 所有写入都排进文档持有者的队列，一次提交只含一个来源，作者的按键和 Agent 的操作不会落进同一次提交。
-- 不用分叉副本写入：它慢约 100 倍，还会触发 Loro #1228（见下）。
+- 不用分叉副本写入：它慢约 100 倍（在 Loro 1.17.1 上还会触发 #1228）。
 - Agent 改动的撤销照旧走对象快照历史：书目只恢复选定对象，独立正文在自己的文档里恢复；不 `revert_to` 整本书目（见「快照恢复是按对象的」）。
 
 ## 撤销（给编辑器的约束）
 
 - 撤销管理器排除 `user` 以外的全部来源，包括作者的命令 `user:command`（v2.1），由 `ProseUndo` 自己配好。
 
-- `UndoManager` 的合并间隔设为 **0**，不用 `group_start` / `group_end`。「一次撤销撤掉一阵连打」由编辑器自己做：用 `set_on_push` 给每个撤销项记时间，按一次撤销就连续弹出同一阵的几项。这样能避开 Loro #1228 和 #1245。（两个 issue 上游在 2026-11-12 关了，修复在还没发版的 1.18.0 里；升级后撤销已经不慢，没有性能上的理由改这条规矩，见 [history-aging.md](spikes/history-aging.md)。）
-- Loro #1229 绕不开：作者设了某个键（标题级别、链接）之后，另一台设备或 Agent 又改了同一个键，作者再撤销，会把对方的值也抹掉。只影响格式，不丢字。等上游修。
+- `UndoManager` 的合并间隔设为 **0**，不用 `group_start` / `group_end`。「一次撤销撤掉一阵连打」由编辑器自己做：用 `set_on_push` 给每个撤销项记时间，按一次撤销就连续弹出同一阵的几项。当初这样定是为了避开 Loro 1.17.1 的 #1228 和 #1245；升到 1.18.0 后这两个问题已经修好（`undo_cases_in_our_usage` 实测全过），老化章节上的撤销也由 #1217 修好，没有性能或正确性上的理由改编辑器的并项规矩，保持不变（见 [history-aging.md](spikes/history-aging.md)）。
+- Loro #1229 在 1.18.0 仍未修，绕不开：作者设了某个键（标题级别、链接）之后，另一台设备或 Agent 又改了同一个键，作者再撤销，会把对方的值也抹掉。只影响格式，不丢字。等上游修。
 - 详细的复现见结论文档。
 
 ## 版本

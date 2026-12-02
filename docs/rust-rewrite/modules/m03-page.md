@@ -1,5 +1,14 @@
 # M03 章节页：章首与章末
 
+## AL 条目自己的「自动链接」（2026-11-24）
+
+- 条目页最下面那一组开关（「下面的条目」「挂在这里的条目」两块的块头）后面多一行「自动链接」：条目自己的开关，开着时名字黑、关着时灰，和块头同一个样子（`dr-shell/src/v3/page.rs` 的 `own_auto_link_row`，画在「挂在这里的条目」那一项里，所以页里各节的序号不变）。按下去是 `entry.set_auto_link`；精简设置页（`render_settings`）里同样排在两个块的开关后面。
+- 「下面的条目」块里那一行「自动链接」是按层的开关：按下去是 `entry.set_below_auto_link`（住在下面的条目一起打开或关上，以后在这一层新建的默认跟着），不再改 `overrides` 了事。所以层级页上有两个「自动链接」。
+- 被拒绝（重名）时说清是哪个名字、和哪个条目撞了：「没有打开：「{名字}」已经是「{另一个条目}」的名字或别名。」（`v3Levels.autoLinkNameTaken`，九种语言；按层时说第一处撞的；`set_auto_link` 读错误里的 `clash`，`auto_link_refusal`）。别的拒绝照旧「未能保存」（2026-11-24 AB）。
+- 正文名字卡的「自动链接」行由页的宿主写（`dr-view-page` 的 `bind_links` 接 `AssistEvent::AutoLink`），出错同样走 `set_auto_link`。
+- 打开以后，关着那阵子写下的名字在后台补成链接（AB，`kernel-v5.md` 第 16 节「打开时把全书补一遍」）：页上不加东西，开着的正文当场看到链接出来。
+- 规则在 [kernel-v5.md 第 16 节「自动链接」](../kernel-v5.md#自动链接)。
+
 ## 内核 v5 DW：不编号，页头不看进不进成书（2026-11-15 夜里）
 
 - App 不再给任何条目编号（作者：「所有正文APP都不编号。作者自己有需求自己编。」）：`PageInfo` 没有 `number`，页眉第一项一律是模板名（`folio_label`），键 `nodeEditor.folio.chapter`、`nodeEditor.folio.chapterNumber` 删了。下面 T3 那一节说的章号随之不再显示。
@@ -64,7 +73,7 @@ cargo run -p dr-view-page --features capture --example page-capture -- ../docs/r
 3. **`app/drifting`**：依赖加 `dr-view-page`，`main.rs` 在 `dr_view_home::init` 后面调 `dr_view_page::init(cx)`。
 4. **`dr-i18n/keys.txt`**：加了旧版的 13 个键（页眉、标题和梗概的占位、⁂ 的动作、空章提示），`locales/` 由 `script/sync-locales.py` 重新生成。
 5. **`next/Cargo.toml`**：成员和依赖各一行。
-6. **新建入口（M02 等）**：打开新章节或构想前，调 `dr_view_page::focus_new_title(doc, cx)`，然后用外壳的 `Open::KEEP.at_title()` 打开；章首第一次画出来时取走这个意图，把键盘交给标题框并全选。沿用 ⁂ 的同一套 `NewTitles`，不另造聚焦机制。
+6. 新建条目打开前，把它的 `Target::key()`（`entry:<id>`）交给 `dr_view_page::focus_new_title`，然后用 `Open::KEEP.at_title()` 固定打开。条目页头第一次画出来时取走意图，把键盘交给标题并全选。没有正文模块的条目也走同一个页头。
 
 没装 chrome 的地方（外壳自己的测试、截图）照旧画编辑器自己的标题行。
 
@@ -117,9 +126,20 @@ cargo run -p dr-view-page --features capture --example page-capture -- ../docs/r
 
 ## 内核 v5 · T5 条目页媒体模块（2026-11-15）
 
-按 [kernel-v5.md 第 6 节](../kernel-v5.md#6-正文只有一种格式档) 与 [v5-tracks.md 的 T5](../handoff/v5-tracks.md#t5-文件t5-files)，在 `next/crates/dr-view-page/src/media.rs` 实现条目页媒体模块（`ModuleKind::Media`）：
+按 [kernel-v5.md 第 6 节](../kernel-v5.md#6-正文只有一种格式档) 与 `v5-tracks.md` 的 T5（任务书 2026-11-18 删了，最后一版 `git show 64563601b:docs/rust-rewrite/handoff/v5-tracks.md`），在 `next/crates/dr-view-page/src/media.rs` 实现条目页媒体模块（`ModuleKind::Media`）：
 
 - **三种摆法与单条目覆盖**：「大图」（`featured`：主舞台大图或 PDF 首页、下方行内说明、底部缩略图切换条与末尾 `+`）、「网格」（`grid`：三列卡片、下方行内说明）、「列表」（`list`：缩略图、文件名、行内说明、右侧种类与页数）。默认读模板摆法；指针移入模块时标题行右侧露出摆法切换与 `+`，切换摆法写 `module.set_arrangement` 仅覆盖当前条目（可一键「恢复模板默认」清回 `None`），不改模板本身。
 - **说明、悬停卡与拖放调序**：每项的 `caption` 支持行内编辑（走 `media.set` 落盘，空说明仅在指针悬停该项时露出「说明」占位）。每项挂 `248px` 悬停卡（打开、在素材库里找到、从这里拿走；批注行留给 T6）。左上角拖动手柄支持模块内拖动调序（`media.reorder`），接收从右栏素材库拖入的 `dr_ui::AssetDrag` 或系统外部文件拖入；`+` 打开 `340px` 挑文件小窗（搜索、素材夹筛选、三列缩略图、「从电脑选…」），已在当前媒体模块里的文件灰显禁选，确保同一文件在同一媒体模块只出现一次。
 - **缺失占位与「用在」砂框**：文件本身或其所在素材夹进入最近删除（或文件被永久清除）时，该项渲染为虚线占位（图标、删除线文件名、可恢复时的「恢复」按钮与「从这里拿走」；祖夹被删时点击「恢复」一并恢复祖夹与文件）。从素材库或查看器点「用在」跳到媒体项时，滚入视口并绘制 `SandFrame` 砂框动画。永久回归见 `dr-view-page/tests/v5_media.rs`。
 
+## 内核 v5 · 空着的「说明」和新条目的标题（2026-11-18 作者定的）
+
+kernel-v5 第 15 节第 53、54 条，作者「全照建议」。
+
+- **空着的「说明」只留一行高**（`handoff/v5-followups.md` 的 SF）：按模块的「进成书」开关认，不进成书的正文空着时一行高、写了字往下长；进成书的照旧至少 160。原来一律 160。`dr-view-page/src/v3.rs` 的 `BodyModule` 让不进成书的编辑器按内容排高，空时可以直接点这一行下笔。`dr-view-page/tests/v3.rs` 用自定义名称的两篇空正文验证开关判定、点击录入和展开。
+- NE 让新建的条目打开时选中标题。左栏卡和条目页两块中的「新建」直接建立「未命名」。`NewTitles` 按条目识别标题聚焦意图，正文模块加载时让出首次焦点。回车保存改名，有正文时光标进第一篇正文。无正文条目、整段选区和替换标题见 `dr-view-elements/tests/v5_kb_keyboard.rs`。
+
+## Agent 提交后渐显播放（2026-11-19 作者定：条目页与整书视图都开）
+
+- 条目页正文编辑器（`dr-view-page/src/v3.rs` 的 `BodyModule::load` 以及外壳 `dr-shell/src/workspace/editors.rs` 的单篇 `ChapterEditor` 路径）默认开启 `CommitPlaybackOptions::new("agent:")`，并通过 `ChapterEditor::set_commit_playback` 在 `switch_to` 重建底层 `ProseEditor` 时保持配置不断开。
+- 播放仅作用于已落盘的 `agent:` 提交画层揭示，不改变底层文档与结算时序；开启「关闭动态效果」（`appearance.reduce_motion`）时立即收起正在进行的播放并跳过后续动画。回归见 `dr-view-page/tests/playback.rs`。

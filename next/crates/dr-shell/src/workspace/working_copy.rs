@@ -150,9 +150,11 @@ impl Workspace {
             };
             match saved {
                 Ok(()) => {
-                    if let Err(error) =
-                        cx.update_window(close_after, |_, window, _| window.remove_window())
-                    {
+                    if let Err(error) = cx.update_window(close_after, |_, window, cx| {
+                        if Self::finish_window_close(window, cx) {
+                            window.remove_window();
+                        }
+                    }) {
                         log::warn!("closing saved template working copy: {error}");
                     }
                 }
@@ -160,7 +162,7 @@ impl Workspace {
                     log::warn!("closing the template's working copy did not save it: {error}");
                     this.update(cx, |ws, cx| {
                         let text = crate::t(cx, keys::common::SAVE_FAILED);
-                        ws.toast(text, cx);
+                        ws.toast_error(text, cx);
                     })
                     .ok();
                 }

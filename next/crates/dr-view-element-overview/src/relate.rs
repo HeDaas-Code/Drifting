@@ -16,9 +16,6 @@ pub const MEMORY_KEY: &str = "element-overview";
 /// Duration of structural transition between known layouts (`群岛` ↔ remembered `关系`).
 pub const RELATE_MOVE_MS: u64 = 520;
 
-/// Past this many visible relation lines, role names only render on edges of the active/focused element.
-pub const RELATE_LABEL_BUDGET: usize = 60;
-
 const CELL_PAD_X: f64 = 8.0;
 const CELL_MARK: f64 = 12.0;
 const CELL_GAP: f64 = 5.0;
@@ -71,6 +68,8 @@ impl RelatePoint {
 pub struct RelateNodeInput {
     pub id: String,
     pub name: String,
+    /// The card's measured world half-size, also used by its rendered edge.
+    pub half: (f64, f64),
     pub anchor: RelatePoint,
 }
 
@@ -189,7 +188,7 @@ pub fn relate_anchors(nodes: &[RelateNodeInput], aspect: f64) -> BTreeMap<String
         max_x = max_x.max(node.anchor.x);
         min_y = min_y.min(node.anchor.y);
         max_y = max_y.max(node.anchor.y);
-        let (hw, hh) = relate_cell_half(&node.name);
+        let (hw, hh) = node.half;
         cells += (hw * 2.0 + COLLIDE_MARGIN_X) * (hh * 2.0 + COLLIDE_MARGIN_Y);
     }
     let width = (max_x - min_x).max(1.0);
@@ -276,7 +275,7 @@ pub fn create_relate_simulation(input: RelateSimulationInput<'_>) -> RelateSimul
                 .unwrap_or(node.anchor);
             let pin = input.pins.get(&node.id).copied();
             let anchor = anchors.get(&node.id).copied().unwrap_or(node.anchor);
-            let (hw, hh) = relate_cell_half(&node.name);
+            let (hw, hh) = node.half;
             RelateSimNode {
                 id: node.id.clone(),
                 index,
@@ -723,7 +722,7 @@ fn reach(hw: f64, hh: f64, ux: f64, uy: f64) -> f64 {
     along.min(across)
 }
 
-fn on_quad(p0: RelatePoint, ctrl: RelatePoint, p2: RelatePoint, t: f64) -> RelatePoint {
+pub(crate) fn on_quad(p0: RelatePoint, ctrl: RelatePoint, p2: RelatePoint, t: f64) -> RelatePoint {
     let u = 1.0 - t;
     RelatePoint::new(
         u * u * p0.x + 2.0 * u * t * ctrl.x + t * t * p2.x,
@@ -805,15 +804,8 @@ pub fn relate_edge_geometry(input: RelateEdgeInput<'_>) -> RelateEdgeGeometry {
             - reach(input.from_half.0, input.from_half.1, ux, uy)
             - reach(input.to_half.0, input.to_half.1, ux, uy)
             - 2.0 * (GAP + el);
-        if spare <= 0.0 {
-            return RelateEdgeGeometry {
-                p0,
-                ctrl,
-                p2,
-                labels: Vec::new(),
-                label_alpha: 0.0,
-            };
-        }
+        // Place the candidate at the curve's midpoint. The graph compares
+        // its actual screen rectangle against the cards and other labels.
         let mid = on_quad(p0, ctrl, p2, 0.5);
         return RelateEdgeGeometry {
             p0,
@@ -824,7 +816,7 @@ pub fn relate_edge_geometry(input: RelateEdgeInput<'_>) -> RelateEdgeGeometry {
                 x: mid.x,
                 y: mid.y,
             }],
-            label_alpha: ((spare / 24.0).min(1.0)) as f32,
+            label_alpha: (spare / 24.0).clamp(0.0, 1.0) as f32,
         };
     }
 
@@ -879,6 +871,12 @@ pub struct OverviewMemory {
     pub mode: ElementLayoutMode,
     pub positions: Option<BTreeMap<String, RelatePoint>>,
     pub signature: Option<String>,
+    pub pan: Option<[f32; 2]>,
+    pub zoom: Option<f32>,
+    pub lines_on: Option<bool>,
+    pub line_threshold: Option<u32>,
+    pub hidden_relation_types: Vec<String>,
+    pub pinned_islands: BTreeMap<String, [i32; 2]>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -891,6 +889,18 @@ struct StoredOverviewMemory {
     positions: Option<BTreeMap<String, [f64; 2]>>,
     #[serde(default)]
     signature: Option<String>,
+    #[serde(default)]
+    pan: Option<[f32; 2]>,
+    #[serde(default)]
+    zoom: Option<f32>,
+    #[serde(default)]
+    lines_on: Option<bool>,
+    #[serde(default)]
+    line_threshold: Option<u32>,
+    #[serde(default)]
+    hidden_relation_types: Vec<String>,
+    #[serde(default)]
+    pinned_islands: BTreeMap<String, [i32; 2]>,
 }
 
 fn unpack_points(map: BTreeMap<String, [f64; 2]>) -> BTreeMap<String, RelatePoint> {
@@ -934,22 +944,37 @@ pub fn parse_overview_memory(raw: Option<&Value>) -> OverviewMemory {
         .positions
         .map(unpack_points)
         .filter(|m| !m.is_empty());
+    let pan = parsed.pan.filter(|p| p[0].is_finite() && p[1].is_finite());
+    let zoom = parsed.zoom.filter(|z| z.is_finite() && *z > 0.0);
+    let line_threshold = parsed.line_threshold.filter(|t| *t >= 1);
     OverviewMemory {
         mode,
         positions,
         signature: parsed.signature,
+        pan,
+        zoom,
+        lines_on: parsed.lines_on,
+        line_threshold,
+        hidden_relation_types: parsed.hidden_relation_types,
+        pinned_islands: parsed.pinned_islands,
     }
 }
 
 pub fn serialize_overview_memory(record: &OverviewMemory) -> Value {
     let stored = StoredOverviewMemory {
-        v: 1,
+        v: 2,
         mode: Some(match record.mode {
             ElementLayoutMode::Isles => "isles".to_owned(),
             ElementLayoutMode::Relate => "relate".to_owned(),
         }),
         positions: record.positions.as_ref().map(pack_points),
         signature: record.signature.clone(),
+        pan: record.pan,
+        zoom: record.zoom,
+        lines_on: record.lines_on,
+        line_threshold: record.line_threshold,
+        hidden_relation_types: record.hidden_relation_types.clone(),
+        pinned_islands: record.pinned_islands.clone(),
     };
     serde_json::to_value(stored).unwrap_or(Value::Null)
 }
@@ -963,21 +988,25 @@ mod tests {
             RelateNodeInput {
                 id: "el-1".into(),
                 name: "陈石".into(),
+                half: relate_cell_half("陈石"),
                 anchor: RelatePoint::new(-180.0, -90.0),
             },
             RelateNodeInput {
                 id: "el-2".into(),
                 name: "沈青".into(),
+                half: relate_cell_half("沈青"),
                 anchor: RelatePoint::new(160.0, -90.0),
             },
             RelateNodeInput {
                 id: "el-3".into(),
                 name: "北镇钟楼".into(),
+                half: relate_cell_half("北镇钟楼"),
                 anchor: RelatePoint::new(-120.0, 110.0),
             },
             RelateNodeInput {
                 id: "el-4".into(),
                 name: "银怀表".into(),
+                half: relate_cell_half("银怀表"),
                 anchor: RelatePoint::new(140.0, 110.0),
             },
         ]
@@ -1007,6 +1036,23 @@ mod tests {
                 count: 0,
             },
         ]
+    }
+
+    #[test]
+    fn collision_uses_the_measured_card_half_size() {
+        let mut nodes = sample_nodes();
+        nodes[0].half = (88.0, 29.0);
+        let springs = sample_springs();
+        let empty = BTreeMap::new();
+        let sim = create_relate_simulation(RelateSimulationInput {
+            nodes: &nodes,
+            springs: &springs,
+            start: &empty,
+            pins: &empty,
+            aspect: 1.6,
+            alpha: 1.0,
+        });
+        assert_eq!((sim.nodes()[0].hw, sim.nodes()[0].hh), nodes[0].half);
     }
 
     #[test]
@@ -1136,10 +1182,18 @@ mod tests {
 
         let mut positions = BTreeMap::new();
         positions.insert("el-1".into(), RelatePoint::new(12.3, -45.6));
+        let mut pinned_islands = BTreeMap::new();
+        pinned_islands.insert("isl-1".into(), [2, -1]);
         let rec = OverviewMemory {
             mode: ElementLayoutMode::Isles,
             positions: Some(positions),
             signature: Some("abc12345".into()),
+            pan: Some([120.0, 80.0]),
+            zoom: Some(1.15),
+            lines_on: Some(false),
+            line_threshold: Some(3),
+            hidden_relation_types: vec!["rel-1".into()],
+            pinned_islands,
         };
         let val = serialize_overview_memory(&rec);
         let parsed = parse_overview_memory(Some(&val));

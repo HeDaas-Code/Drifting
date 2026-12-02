@@ -349,6 +349,18 @@ impl ProjectWriterV3 {
         Ok(self)
     }
 
+    /// Write what a stored tab is called once the entry it mounts is deleted
+    /// for good (`gone_title`, `TAB-KEEPS-GONE-NAME`). A tab not stored is
+    /// left alone: only 「全部」 can be unstored, and it mounts no entry.
+    pub fn tab_gone_title(&self, id: &TabId, title: &str) -> Result<&Self> {
+        let tabs = self.map.ensure_mergeable_map("tabs")?;
+        if tabs.get(id.as_str()).is_some() {
+            let t = tabs.ensure_mergeable_map(id.as_str())?;
+            set(&t, "gone_title", title)?;
+        }
+        Ok(self)
+    }
+
     pub fn move_tab(&self, id: &TabId, pos: Option<&PosKey>) -> Result<&Self> {
         let tabs = self.map.ensure_mergeable_map("tabs")?;
         let t = tabs.ensure_mergeable_map(id.as_str())?;
@@ -482,6 +494,7 @@ impl TemplateWriterV3 {
         set(&cfg, "default_rows", spec.config.default_rows as i64)?;
         set(&cfg, "default_cols", spec.config.default_cols as i64)?;
         set(&cfg, "arrangement", spec.config.arrangement.as_ref())?;
+        set(&cfg, "module", spec.config.module.as_ref())?;
         let defs_list: Vec<LoroValue> = spec
             .config
             .defs
@@ -631,6 +644,21 @@ impl EntryWriterV3 {
     /// under it goes through [`EntriesTreeWriterV3::switch_level_off`].
     pub fn level(&self, v: bool) -> Result<&Self> {
         set(&self.map, "level", v)?;
+        Ok(self)
+    }
+
+    /// The entry's own 「自动链接」 (`auto_link`, `kernel-v5.md` §16). Off is
+    /// stored as absent, as every entry written before the switch existed.
+    pub fn auto_link(&self, v: bool) -> Result<&Self> {
+        set(&self.map, "auto_link", v.then_some(true))?;
+        Ok(self)
+    }
+
+    /// Only the level's own 「自动链接」 in `overrides` (`None`: inherit),
+    /// leaving its other overrides as they are.
+    pub fn below_auto_link(&self, v: Option<bool>) -> Result<&Self> {
+        let m = self.map.ensure_mergeable_map("overrides")?;
+        set(&m, "auto_link", v)?;
         Ok(self)
     }
 
@@ -1000,6 +1028,49 @@ impl EntriesTreeWriterV3<'_> {
             });
         };
         for t in &me.tree_ids {
+            if !self.tree.is_node_deleted(t).unwrap_or(true) {
+                self.tree.delete(*t)?;
+            }
+        }
+        self.prune_relations()
+    }
+
+    /// Permanently delete exactly `ids` (every stored copy of each) from
+    /// `entries`: an entry living directly under one of them that is not
+    /// among them first moves to `home` (`None`: the outermost), so nothing
+    /// else goes with them (a tree node deleted takes what is under it).
+    /// Then the relation rows are pruned (`REL-ROW-SIDES`). For
+    /// `entry.purge`, whose `ids` are what left Recently Deleted together.
+    pub fn purge_entries(
+        &self,
+        ids: &std::collections::BTreeSet<EntryId>,
+        home: Option<&EntryId>,
+    ) -> Result<()> {
+        let f = forest(&self.tree);
+        let gone: std::collections::HashSet<TreeID> = f
+            .iter()
+            .filter(|n| ids.iter().any(|id| id.as_str() == n.id))
+            .flat_map(|n| n.tree_ids.iter().copied())
+            .collect();
+        let target = match home {
+            Some(h) if !ids.contains(h) => self.parent(Some(h)).unwrap_or(TreeParentId::Root),
+            _ => TreeParentId::Root,
+        };
+        self.tree.enable_fractional_index(0);
+        let mut copies: Vec<TreeID> = gone.iter().copied().collect();
+        copies.sort();
+        for t in &copies {
+            for c in self
+                .tree
+                .children(TreeParentId::Node(*t))
+                .unwrap_or_default()
+            {
+                if !gone.contains(&c) {
+                    self.tree.mov(c, target)?;
+                }
+            }
+        }
+        for t in &copies {
             if !self.tree.is_node_deleted(t).unwrap_or(true) {
                 self.tree.delete(*t)?;
             }
@@ -1893,9 +1964,11 @@ impl<'a> BookTxnV3<'a> {
         .remove_fact(id)
     }
 
-    /// Restore an entry's metadata (`title`, `mark`, `template`, `level`, `primary`,
-    /// timestamps, `overrides`, `fields`, and all `kv:<module_id>` / `media:<module_id>`
-    /// tables) from `old` (`BookViewV3::entry_snapshot`).
+    /// Restore an entry's metadata (`title`, `mark`, `template`, `level`,
+    /// `auto_link`, `primary`, timestamps, `overrides`, `fields`, all
+    /// `kv:<module_id>` / `media:<module_id>` tables and its custom module
+    /// values `module:<module_id>`) from `old`
+    /// (`BookViewV3::entry_snapshot`).
     pub fn restore_entry(&mut self, id: &EntryId, old: &EntrySnapshotV3) -> Result<()> {
         let w = match self.entries().entry(id) {
             Ok(w) => w,
@@ -1908,6 +1981,7 @@ impl<'a> BookTxnV3<'a> {
             "mark",
             "template",
             "level",
+            "auto_link",
             "primary",
             "created_at",
             "updated_at",
@@ -1980,6 +2054,14 @@ impl<'a> BookTxnV3<'a> {
             }
         }
 
+        // Restore the entry's values for custom modules (`module:<module>`,
+        // `custom-modules.md` §7): lists keep their items' containers.
+        crate::v3::modules::restore_entry_values(
+            map,
+            &|k: &str| old.field(k).cloned(),
+            &old.keys(),
+        )?;
+
         // Restore the entry's own media arrangements (`arrangement:<module>`).
         let is_arrangement = |k: &str| k.starts_with("arrangement:");
         let have: Vec<String> = map
@@ -2009,12 +2091,28 @@ impl<'a> BookTxnV3<'a> {
     /// templates, other entries or timeline views. The caller validates tree
     /// placement and record ownership first; parent/order remain its plan.
     pub fn restore_entry_owned_at(&mut self, id: &EntryId, old: &BookViewV3<'_>) -> Result<()> {
+        self.restore_entry_owned_at_except(id, old, &Default::default(), false)
+    }
+
+    /// [`Self::restore_entry_owned_at`], leaving some of it as it is now:
+    /// the owned records `keep` names (by collection and key; neither side's
+    /// value is written) and, with `keep_primary`, the entry's `primary`.
+    /// For a point whose memberships or primary host name an entry the book
+    /// no longer has at all (S2, 作者 2026-11-24).
+    pub fn restore_entry_owned_at_except(
+        &mut self,
+        id: &EntryId,
+        old: &BookViewV3<'_>,
+        keep: &std::collections::BTreeSet<(CollectionV3, String)>,
+        keep_primary: bool,
+    ) -> Result<()> {
         use loro::{
             ContainerTrait, ValueOrContainer,
             event::{Diff, DiffBatch},
         };
         use std::collections::{BTreeMap, BTreeSet, HashSet};
         let mut ancestors = HashSet::new();
+        let mut metadata = HashSet::new();
         let mut selected: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for view in [self.view, *old] {
             let node = view
@@ -2025,9 +2123,14 @@ impl<'a> BookTxnV3<'a> {
                     collection: book_v3::ENTRIES,
                     id: id.to_string(),
                 })?;
-            ancestors.insert(view.doc.get_tree(book_v3::ENTRIES).get_meta(node)?.id());
+            let meta = view.doc.get_tree(book_v3::ENTRIES).get_meta(node)?.id();
+            ancestors.insert(meta.clone());
+            metadata.insert(meta);
             for (collection, rows) in view.entry_owned_records(id) {
                 for key in rows.keys() {
+                    if keep.contains(&(collection, key.clone())) {
+                        continue;
+                    }
                     selected
                         .entry(collection.root().to_owned())
                         .or_default()
@@ -2077,8 +2180,19 @@ impl<'a> BookTxnV3<'a> {
                         "history contains an unsupported CRDT container",
                     ));
                 }
+                let mut change = change.clone();
+                if keep_primary
+                    && metadata.contains(cid)
+                    && let Diff::Map(map) = &mut change
+                {
+                    map.updated
+                        .retain(|key, _| AsRef::<str>::as_ref(key) != "primary");
+                    if map.updated.is_empty() {
+                        continue;
+                    }
+                }
                 scoped
-                    .push(cid.clone(), change.clone())
+                    .push(cid.clone(), change)
                     .expect("unique diff container");
             }
         }

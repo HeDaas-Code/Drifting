@@ -14,6 +14,8 @@ use dr_model::v3::{LinkedText, PairPlacement, RelationDirection, RelationRow, Re
 
 mod restore;
 pub use restore::{RelationRestore, RestoreIn, RowStep, StoredPair, StoredRelation, TypeStep};
+mod create_group;
+pub use create_group::{CreateGroup, GroupIn};
 
 pub(crate) fn register(r: &mut Registry) {
     r.add::<List>()
@@ -24,6 +26,7 @@ pub(crate) fn register(r: &mut Registry) {
         .add::<SetDirection>()
         .add::<Delete>()
         .add::<CreatePair>()
+        .add::<CreateGroup>()
         .add::<AddEntry>()
         .add::<RemoveEntry>()
         .add::<DeleteRow>();
@@ -231,11 +234,16 @@ fn linked_description(
     stored: Option<&LinkedText>,
     text: &LinkedTextIn,
 ) -> Result<LinkedText> {
-    let names = cx
-        .workspace()
-        .auto_links()
-        .then(|| crate::autolink::book_cache(slot).2);
-    crate::autolink::plan_book_text(&slot.reader_v3.view(), None, names.as_deref(), stored, text)
+    let auto_links = cx.workspace().auto_links();
+    let names = auto_links.then(|| crate::autolink::book_cache(slot).2);
+    crate::autolink::plan_book_text_shown(
+        &slot.reader_v3.view(),
+        None,
+        names.as_deref(),
+        stored,
+        text,
+        auto_links,
+    )
 }
 
 op! {

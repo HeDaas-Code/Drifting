@@ -18,6 +18,7 @@ fn link(target: &str, module: Option<&str>) -> EntityLinkV3 {
         module: module.map(|m| ModuleId::parse(m).unwrap()),
         block: None,
         end_block: None,
+        manual: false,
     }
 }
 fn other_entry() -> EntityLinkV3 {
@@ -121,6 +122,157 @@ fn module_identity_survives_adjacent_runs_overlap_encoding_sync_and_reopen() {
             .filter(|k| k.starts_with("entity:"))
             .all(|k| k == "entity:entry-a" || k == "entity:entry-b")
     );
+}
+
+/// `kernel-v5.md` §16: a link picked with @ carries `manual` in its value
+/// through sync, a copy and a paste, a snapshot and a reopen, and the
+/// automatic rule's bare-entry test sees it as not bare (a version that does
+/// not know the key keeps it with the value and leaves the link alone).
+#[test]
+fn a_manual_link_keeps_its_mark_through_sync_copy_paste_snapshot_and_older_writers() {
+    let mut a = doc("body:entry-source/prose", 1);
+    let mut b = doc("body:entry-source/prose", 2);
+    let picked = EntityLinkV3 {
+        manual: true,
+        ..link("entry-a", None)
+    };
+    user(&mut a, |t| {
+        t.insert_paragraphs(0, "甲乙丙丁")?;
+        t.link_entity_v3(0..2, &picked)?;
+        t.link_entity_v3(2..4, &link("entry-a", None))
+    });
+    assert_eq!(
+        a.view().entity_links_v3(),
+        vec![(0..2, picked.clone()), (2..4, link("entry-a", None))]
+    );
+    // The stored value: `manual: true`, not a bare `{kind: "entry"}`.
+    let copied = a.view().copy_entity_links_v3(0..4).unwrap();
+    let values: Vec<&LoroValue> = copied.marks().iter().map(|(_, _, v)| v).collect();
+    let bare = |v: &LoroValue| matches!(v, LoroValue::Map(m) if m.len() == 1);
+    assert!(!bare(values[0]) && bare(values[1]), "{values:?}");
+    // Sync, snapshot and reopen.
+    b.import(&a.export_updates_since(&b.version()).unwrap(), Origin::Sync)
+        .unwrap();
+    assert_eq!(b.view().entity_links_v3(), a.view().entity_links_v3());
+    let reopened = ProseDoc::load(a.doc_id().clone(), 3, &[a.export_snapshot().unwrap()]).unwrap();
+    assert_eq!(
+        reopened.view().entity_links_v3(),
+        a.view().entity_links_v3()
+    );
+    // Copy and paste the raw marks elsewhere.
+    let mut c = doc("body:entry-other/prose", 4);
+    user(&mut c, |t| {
+        t.insert_text(0, "甲乙丙丁")?;
+        t.apply_entity_links_v3(0, &copied)
+    });
+    assert_eq!(c.view().entity_links_v3(), a.view().entity_links_v3());
+    // Writing the link over again keeps what the value says it is; an
+    // automatic one written over a picked one is automatic.
+    let previous = values[0].clone();
+    let again = encode_entity_link(&picked, Some(&previous)).unwrap();
+    assert_eq!(again, previous);
+    let older = link("entry-a", None);
+    let auto = encode_entity_link(&older, Some(&previous)).unwrap();
+    assert_eq!(decode_entity_link("entry-a", &auto), Some(older));
+    // The legacy reader of runs (the index's) says so too.
+    let runs: Vec<bool> = a
+        .view()
+        .paragraphs()
+        .flat_map(|p| p.runs)
+        .flat_map(|r| r.marks.entities)
+        .map(|l| l.manual)
+        .collect();
+    assert_eq!(runs, vec![true, false]);
+}
+
+/// What a link edit records and what its undo puts back (`prose.link`,
+/// `prose.unlink` and `prose.restore_links`, `kernel-v5.md` §16): the stored
+/// value of one target's link on every run of a range, raw, newlines
+/// included, and each run written back exactly as it was.
+#[test]
+fn link_values_read_run_by_run_and_go_back_as_they_were() {
+    let mut a = doc("body:entry-source/prose", 1);
+    let auto = link("entry-a", None);
+    let picked = EntityLinkV3 {
+        manual: true,
+        ..link("entry-a", None)
+    };
+    user(&mut a, |t| {
+        t.insert_paragraphs(0, "甲乙丙丁\n戊己")?;
+        t.link_entity_v3(0..2, &auto)?;
+        t.link_entity_v3(2..3, &picked)?;
+        t.link_entity_v3(0..7, &other_entry())?;
+        // Another mark splitting a run does not split its value.
+        t.set_style(1..2, &InlineStyle::Bold)
+    });
+    // Data a newer version wrote, across a newline.
+    a.inner
+        .text
+        .mark(3..6, "entity:entry-a", raw("tail", "one"))
+        .unwrap();
+    a.inner.core.doc.commit();
+    let before = a.inner.text.to_delta();
+    let values = a.view().entity_link_values(0..7, "entry-a").unwrap();
+    assert_eq!(
+        values,
+        vec![
+            (0..2, Some(encode_entity_link(&auto, None).unwrap())),
+            (2..3, Some(encode_entity_link(&picked, None).unwrap())),
+            (3..6, Some(raw("tail", "one"))),
+            (6..7, None),
+        ]
+    );
+    assert_eq!(
+        a.view().entity_link_values(1..7, "entry-c").unwrap(),
+        vec![(1..7, None)]
+    );
+    assert!(
+        a.view()
+            .entity_link_values(2..2, "entry-a")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(a.view().entity_link_values(0..100, "entry-a").is_err());
+
+    // Taken off, then put back run by run: as it was, other links and
+    // styles untouched.
+    user(&mut a, |t| t.unlink_entity(0..7, "entry-a"));
+    assert_ne!(a.inner.text.to_delta(), before);
+    user(&mut a, |t| {
+        for (range, value) in &values {
+            t.put_entity_link_value(range.clone(), "entry-a", value.as_ref())?;
+        }
+        Ok(())
+    });
+    assert_eq!(a.inner.text.to_delta(), before);
+    // A run put back over another value replaces it whole.
+    user(&mut a, |t| {
+        t.put_entity_link_value(0..3, "entry-a", values[0].1.as_ref())
+    });
+    assert_eq!(
+        a.view().entity_link_values(0..3, "entry-a").unwrap(),
+        vec![(0..3, values[0].1.clone())]
+    );
+
+    // Refused before anything is written: not a link's map, no target, a
+    // range past the end.
+    let version = a.version();
+    for (range, target, value) in [
+        (0..2, "entry-a", Some(LoroValue::from("future-encoding"))),
+        (0..2, "", None),
+        (0..100, "entry-a", None),
+    ] {
+        assert!(
+            a.edit(Origin::User, |t| t.put_entity_link_value(
+                range,
+                target,
+                value.as_ref()
+            ))
+            .0
+            .is_err()
+        );
+    }
+    assert_eq!(a.version(), version);
 }
 
 #[test]

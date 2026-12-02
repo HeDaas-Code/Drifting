@@ -228,6 +228,7 @@ fn minimal_valid_template() -> ProjectTemplateValue {
                 table: None,
             }],
         )]),
+        modules: BTreeMap::new(),
         relation_types: vec![TemplateRelationType {
             name: "线索指向".to_owned(),
             description: dr_model::v3::LinkedText::plain("连接章节线索与相关人物"),
@@ -241,6 +242,7 @@ fn minimal_valid_template() -> ProjectTemplateValue {
                 template: Some("utpl-folder".to_owned()),
                 level: true,
                 overrides: None,
+                auto_link: None,
                 mark: None,
                 fields: BTreeMap::new(),
                 kv: BTreeMap::new(),
@@ -261,6 +263,7 @@ fn minimal_valid_template() -> ProjectTemplateValue {
                     home: None,
                     format_shortcuts: None,
                 }),
+                auto_link: None,
                 mark: None,
                 fields: BTreeMap::new(),
                 kv: BTreeMap::new(),
@@ -274,6 +277,7 @@ fn minimal_valid_template() -> ProjectTemplateValue {
                 template: Some("utpl-chapter".to_owned()),
                 level: false,
                 overrides: None,
+                auto_link: None,
                 mark: None,
                 fields: BTreeMap::new(),
                 kv: BTreeMap::new(),
@@ -287,6 +291,7 @@ fn minimal_valid_template() -> ProjectTemplateValue {
                 template: Some("utpl-character".to_owned()),
                 level: false,
                 overrides: None,
+                auto_link: None,
                 mark: None,
                 fields: entry_fields,
                 kv: BTreeMap::from([(
@@ -309,6 +314,7 @@ fn minimal_valid_template() -> ProjectTemplateValue {
                 template: Some("utpl-storyline".to_owned()),
                 level: false,
                 overrides: None,
+                auto_link: None,
                 mark: None,
                 fields: BTreeMap::new(),
                 kv: BTreeMap::new(),
@@ -536,6 +542,7 @@ fn enforces_size_count_and_agent_char_limits() {
             template: None,
             level: true,
             overrides: None,
+            auto_link: None,
             mark: None,
             fields: BTreeMap::new(),
             kv: BTreeMap::new(),
@@ -598,6 +605,7 @@ fn rejects_real_ids_dangling_refs_and_structural_violations() {
         vec![TemplateEntityLink {
             entry: "e99".to_owned(),
             module: None,
+            manual: false,
         }];
     assert!(validate_project_template_value(&t).is_err());
 
@@ -711,6 +719,7 @@ fn rejects_real_ids_dangling_refs_and_structural_violations() {
                             entities: vec![TemplateEntityLink {
                                 entry: "e4".to_owned(),
                                 module: Some("mod-bio".to_owned()),
+                                manual: false,
                             }],
                             ..TemplateRun::default()
                         }],

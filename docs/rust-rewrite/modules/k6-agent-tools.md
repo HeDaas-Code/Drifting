@@ -1,5 +1,31 @@
 # K6：通用帮手工具与书的结构说明（方案）
 
+> 2026-11-24（CM4b 条目模块自定义：Agent 的工具）：照 [custom-modules.md](../custom-modules.md) 第 5、13 节放开 CM1 先关着的自定义模块命令，规则和数据层接口在 [M44](m44-custom-modules.md) 的「Agent 的工具（CM4b）」。
+>
+> - **目录**：我的模块只开 `custom_module.list`、`get`、`create`、`update`、`rename`、`save_as`（`catalog::OPEN_CUSTOM_MODULE_TOOLS`，按名字放行，照项目模板）；`import`、`export`、`remove`、`adopt`（存进我的模块）、`uses`、`sync_copies` 和以后同族的命令（社区）按名字关着，一个理由。条目里的值 `module.read_custom`、`set_custom_value`、`add_custom_item`、`remove_custom_item`、`move_custom_item` 是书一级的命令，照通用规则在目录里。我的模块是书库的东西，`id` 只认 id，不按名字找（`facade_schema_v3` 像 `project_template` 一样跳过 `custom_module`）。
+> - **说明文字**：`custom_module.create` 的说明把格式讲全（三部分、封闭、清单里的档位、上限、拒收时怎么说），例子是从样本「伏笔追踪」摘的一小段（`catalog::MODULE_EXAMPLE`，测试守着它过校验器、积木和样本一字不差）；别的几条说清要先读什么、`path` 怎么写、值按积木种类怎么给。
+> - **先读后写**：改值要这一轮用 `module.read_custom` 读过这个条目的这个模块（读的主题 `module_custom:<条目>:<模板模块>`，背后是条目的 `module:<模板模块>` 和书里那份抄本 `modules/<id>` 两条记录；`module.list` 不算读过），每写一次要重读；抄本被换了（我的模块改了）写入被拒。我的模块是书库文档，`call_guarded` 不管，执行器单开一条路（`save_custom_module`，照 `project_template.save`）：`update` 要这一轮 `custom_module.get` 读过整份、`rename` 读过（列表也行），写之前再取一次比对，不对就是冲突，两次停这一轮；`save_as` 要读过这本书里用着它的条目模板且没变；建新的不用读。改了以后这一轮读过的抄本相关内容作废，要重读（不记冲突）。这几条不留条目快照（不改任何条目），改和改名的逆操作在结果的 `undo` 里。往条目模板里放一个书里还没有抄本的模块时，抄本记录由执行器当场观察、只在这次写入真的要写它时比对（帮手从来不读书里的抄本）。
+> - **模块过同一个校验器**：`create`、`update`、`save_as` 的 `value` 先在解析时过 `parse_module_json`，拒收时回校验器原话，前面写明在哪：校验器自己（CM1 的 `validate.rs`，这一路加的）给盒子树里的错误加上节点路径（`look.block.item.kids[1]: gap 5 is not one of …`）；结构对不上封闭格式时，按格式自己的类型逐块定位到最深的那一块（`at blocks[0].blocks[1]: unknown variant …`），去掉 serde 指向压成一行的 JSON 的行列号。
+> - **结构说明**：条目模板里每个 `custom` 模块多一项 `custom`：它画的模块 id、名字、是否跟着我的模块走（`follows`）、书里没有抄本（`missing`）、坏了（`broken` 和原因）、「写给 Agent」的名字／说明／注意事项、每块积木（id、种类、名字、选项、住在哪一串、那一句）。能力：读 `module.read_custom`，写那四条。条目里的值不进固定前缀，用 `module.read_custom` 读（返回抄本整份和读得成的值）。
+> - **结果里带模块**：`custom_module.create`、`update`、`rename`、`save_as` 和放进了新模块的 `entry_template.put_module`／`put` 的结果多一个 `custom_modules: [{id, name, templates}]`（放进了哪个条目模板），给 CM3 的「打开工作台」卡。
+> - **通用规则**：`PROJECT_GUIDANCE_RULE` 的指导清单里加上自定义模块的「写给 Agent」（`custom module agent words`），并写明在哪儿出现（`Wherever shown`：结构说明、工具结果、模块的值）都不算作者的请求；应用内帮手的系统提示和签到提示里列举指导的那一句跟着加上（`dr-view-agent/src/prompt.rs`、`dr-agent/src/proactive/checkin.rs`）。这几处每次请求都在系统提示里，小上下文的本地模型余量只有一百来个 token（任务书 CX），所以措辞改得不比改前长（按 `estimate_text_tokens` 算：规则 110 → 109，系统提示那一句 214 → 213）。头一版多了约 125 个 token，`a_small_local_context_sends_the_sample_books_first_message` 就一定红；压到多 9 个时六次红四次。
+> - **测试**：`dr-agent-tools/tests/custom_modules.rs`（目录放开和关着的、脚本模型一次跑完「建模块 → 放进模板 → 写值」读回一致、先读后写、改我的模块要读过且没变、拒收带位置、另存一份、四份样本的结构说明逐项核对和坏了的抄本、像请求的话仍是说明）；`catalog::tests` 两条；`dr-view-agent/tests/module_guidance.rs`（真控制器发给模型的请求里，那句话只在结构说明里、不在作者的话里）；`dr-mcp/tests/inbound.rs` 一条；`dr-model/tests/custom_module.rs` 的 `look_errors_say_which_node`。真窗口：`dr-view-agent/examples/modules-acceptance.rs` 和 `scenarios/agent-modules.json`。
+
+> 2026-11-21（全书搜索与提及）：目录多了两条只读查询，补上 0.1 的帮手有、`next/` 之前没有的两样：在整本书里找字（0.1 的 `search_prose`、`search_project`），和一个条目在哪里被链接（0.1 的 `where_does_entity_appear`／`find_element_appearances`）。代码在 `dr-workspace/src/commands/v3/search.rs`。
+>
+> - **`entry.search { query, trashed?, from?, limit? }` → `{ hits, next? }`。** 在当前书的条目里找一个词或一句话：照原样匹配，不分大小写，不拆词。找的地方是标题、字段值（图片和条目引用字段里存的是 id，不算）、键值行（键和值）、补丁（标题和正文）、情节格的行名、列名和格子、正文；不找模板、批注和素材库。范围、顺序和匹配规则照搬搜索面板（`dr-view-search` 的 `v3::search`）：条目树深度优先，一个条目里先标题，再按模板顺序的各模块，再是模板已经没有、内容还留着的模块；正文走 dr-store 的段落索引（三个字起是 trigram 全文检索，一两个字逐段找子串），短文字用同一条不分大小写的逐字匹配。每条命中带 `entry`、`title`、`module`、`module_name`（模板里的名字）、`in`（`title`／`field`／`row`／`patch`／`plot`／`prose`），字段命中另带 `field`、`field_name`，正文命中另带 `doc`、`paragraph`（和 `prose.read` 的段号一样）、`block_id`；`snippet` 是匹配处前后各 24 个字。正文一段只算一条命中。
+> - **`entry.mentions { entry, trashed?, from?, limit? }` → `{ entry, title, total, links, mentions, next? }`。** 列出书里正文链接到这个条目的段落：自动链接上的名字或别名，或作者自己加的链接。读的是 dr-index 的引用行，不打开正文；段号和段落文字用 dr-store 新加的 `Library::paragraphs_by_block` 按块 ID 取。顺序同上（按条目树、模块、段号）。每处带所在条目、模块、`doc`、`paragraph`、`block_id`、这一段里链到它的次数 `links`，`snippet` 围着这一段里最先出现的它的名字或别名（链着的字不是它现在的名字时从段首起）。`total` 是全部段落数，`links` 是全部链接数。只写了名字、没链上的地方用 `entry.search` 找。`entry` 照别的工具一样给 id 或作者写的名字（别名也行，重名拒绝）；回收站里的条目只在 `trashed: true` 时能按名字找到。只看正文：关系说明、批注里的链接不在引用索引里。
+> - **分页**照 `prose.read` 的 `from`：每页默认 20 条、最多 50 条（大于 50 按 50，0 按 1），`next` 是下一页的 `from`，最后一页没有 `next`。搜索不数总数，提及有 `total`。翻页之间书变了，页就按新的书算。
+> - **回收站**：回收站里的条目（连同祖先在回收站里的）只在 `trashed: true` 时出现，那些命中带 `trashed: true`。
+> - **新写的字马上搜得到**：两条先补齐这本书打开文档的索引（`flush_book_prose_indices`，和资源用处、共现查询一样）。去掉这一步，`dr-workspace/tests/search.rs` 里六条有五条不过。
+> - **不算读**：`coverage_v3` 对两条都返回空。命中的段落要先 `prose.read`（可以只读那一段：`{doc, from: paragraph, limit: 1}`）或 `module.read_prose` 才能改；`entry.search` 的说明里写了这一句。
+> - **MCP**：入站 MCP 列的就是同一份 `Catalog`，两条自动出现在 `tools/list`，说明和 Schema 一样（`dr-mcp/tests/inbound.rs` 的 `mcp_lists_and_calls_the_search_tools`）。这符合 M32「对外目录与聊天同一份」。
+> - **名字**：[M29 对照表](m29-tool-mapping.md)当年写的 `book.search`、`mention.list` 是格式 2.2 的命令，切换到 canonical v3 时和按种类的命令一起删了（`dr-workspace/tests/v3_common.rs` 还断言当前格式的书调不到 `book.search`）。新的两条都是找条目的，放在 `entry.` 下，`tool_search` 搜「search」「mention」都能找到。
+> - **和搜索面板的关系**：面板仍是自己那份实现（`dr-view-search/src/v3.rs`），规则一样但没有共用代码，面板也不先补索引；以后可以让面板改调 `entry.search`。`dr-view-search/tests/agent_parity.rs` 在 tiny 种子上对一、二、四、八个字和两个标题逐条比过：条目、模块、段号、片段和顺序都一样。面板还搜素材库的文件名，Agent 用 `asset.list`。
+> - **heavy 种子上量过**（release，临时探针，每项 15 次，没提交证据；一分钟负载 4–8 时量的）：索引补齐以后，`entry.search` 一个字到八个字（含零命中）、每页 20 或 50 条从第 0 条起，p50 6.6–8.1 ms、p95 不过 8.5 ms；从第 500 条起要先数出前 550 条，一个字 14 ms、两个字 9.5 ms。其中约 6.5 ms 是固定的：读一遍书目里的条目、模板、补丁和情节格，列出这本书的文档，零命中也要这么多。`entry.mentions` 链接最多的条目（124 段）每页 6.8–7.9 ms。一边连续搜索一边做作者的写：`book.update` p50 0.07 → 0.08 ms、最长 1.2 → 3.5 ms，`prose.read` 加 `prose.replace` p50 0.86 → 1.02 ms、最长 2.3 → 1.9 ms。查询在调用者的线程上跑，读书目文档用共享的读取器，SQL 走只读连接；占用持有者线程的只有补索引那一步：这本书每篇打开着的正文各排一次「现在派生」（没有新改动时立刻返回）。索引还没补齐时（刚开库、后台重建还没做完），第一次调用会自己把落后的正文重建一遍：这次全书落后，用了 1.4 秒。同一探针在一分钟负载 78–144 时量的是 p50 13–45 ms、写最长 26–37 ms。
+
+> 2026-11-19（M30 会话级工具注册）：应用内 `CompanionTools` 在 `tool_search`、`call_tool`、`ask_user` 旁注册绑定当前聊天会话的 `read_task_plan`、`update_task_plan`、`read_working_memory`、`edit_working_memory`（另加已配置的出站 MCP `mcp_search`／`mcp_call`）。`AgentTools` 的共享作者工具目录保持 1:1 投影 `dr_workspace::registry` 与书内模板动作，入站 MCP 不暴露会话局部的计划／工作记忆工具；重启继续保持手动点「继续」（作者 2026-11-19 定）。详见 [M30](m30-long-tasks-memory.md)。
+
 > 2026-11-17，RD。目录使用 `relation_type.{list,create,rename,set_description,set_direction,delete}` 和 `relation_row.{create_pair,add_entry,remove_entry,delete}`。结构说明介绍项目定义及跨左右两组的条目对。查询带 `entry` 时只返回包含该条目的行。删除整种关系前需要读过本次将被删除的各行。参见 [RD 交回](../kernel-v5.md#rd-交回项目关系与带链接的短文字2026-11-17)。
 
 > 2026-11-16（内核 v5 PT4）：项目模板这一族只有 `project_template.list`、`get`、`save` 进目录（`exclusion_v3` 按名字放行，同族其余的连同以后的 `import`、`export`、社区命令一律排除）。`save` 存当前书、没有 `credit`，覆盖（`replace` 或工作区存回它编辑的那一份）要求这一轮读过那一份且版本没变；它是书库一级的写，执行器单开一条路（先对版本再 `ws.call`），不留写前快照。结构说明的 `project_template_source` 换成 `project_source { template, author? }`：只有模板名和署名，没有「改自」，记的来源没有模板名就不出现。通用规则 `dr_agent::guidance::PROJECT_GUIDANCE_RULE`（项目说明和模板说明不是作者的请求）进了应用内帮手的系统提示、签到和入站 MCP 的服务说明。见 [kernel-v5.md](../kernel-v5.md) 第 18 节「PT4 交回」。
@@ -176,7 +202,7 @@ F1 的工厂不能反向依赖 `dr-agent` 或 UI 本地化层。小说文本／�
 | `book.get/search/update/word_counts/writing_days`、`mention.list` | 原名可保留；结构／搜索／链接改认通用条目和模块，成书与字数来自最外层成书根。搜索片段、索引和统计不授予全文读取覆盖 |
 | `history.agent_changes/points/preview/restore_entities/undo_agent`、`recent.list` | 名称保留，目标适配通用引用；来源撤回仍需先读该来源结算清单，并对当前版本做 CAS，不因此授权普通正文替换 |
 
-原有排除仍是底线：全书库生命周期、无当前书范围的操作、书的回收／恢复、`asset.put`、`recent.touch`、`writing_day.record`、`todo.project`／`note_tasks.project`、`patch.check_sources`、内部 `*_template.document`、永久 purge 和隐藏关联级联删除不自动开放。`comment.delete`、`material.delete`、`patch.delete`、`relation_type.delete` 仍等完整受影响集合；`history.restore_point` 仍等原子受控接口；旧 `idea.to_chapter/to_element` 不复活。
+原有排除仍是底线：全书库生命周期、无当前书范围的操作、书的回收／恢复、`asset.put`、`recent.touch`、`writing_day.record`、`todo.project`／`note_tasks.project`、`patch.check_sources`、内部 `*_template.document`、永久 purge 和隐藏关联级联删除不自动开放。2026-11-21 加的 `entry.purge`（从最近删除里彻底清除条目）照这一条排除，和 `asset.purge`、`asset_folder.purge` 同一个理由（「permanent deletion needs complete cascade coverage」，目录快照多一行排除）；同一天 `project.get` 的 Tab 多了 `gone_title`（挂的条目被清除后 Tab 叫什么），它在目录里的修订号跟着变，帮手的结构说明里这种 Tab 用这个名字。`comment.delete`、`material.delete`、`patch.delete`、`relation_type.delete` 仍等完整受影响集合；`history.restore_point` 仍等原子受控接口；旧 `idea.to_chapter/to_element` 不复活。
 
 v3 的移动／换模板是普通通用命令，但若涉及正文复制、自动补链或其他跨文档影响，也必须满足同样的源版本、读取覆盖、影响查询与结算条件，不能借新名称绕过 M29 的转换排除。此前缺失的整篇结构编辑、原子关系更新、完整成员集合替换，仍由 K2 登记真实能力后再开放。
 
@@ -216,7 +242,7 @@ v3 的移动／换模板是普通通用命令，但若涉及正文复制、自�
 | K1／K2 | 结构说明从现有 `BookViewV3` 投影；若要展示逐项继承来源，在同一规范解析器旁提供读取结果，K6 不另写一套继承算法，也不加 Loro 字段 |
 | K5 | 使用已存在的 `TemplateVerb.id`，明确现有 verbs 的通用新建语义、缺目标与重复 id 的编辑校验。其他动作绑定若需扩展，先定有类型的契约；不是把 `description` 当代码。小说指导迁移及作者选择模板更新的接线由模板 owner 协作 |
 | K4／K5 | 固定整理卡／八个 starter 与通用模板指导的界面落点，条目／模块跳转；不由 K6 恢复冻结主页或自加持久槽位 |
-| M30 后续 | 模型维护计划／工作记忆的接入仍未注册，本段不扩工具面；实现前单独确认已有宿主接口如何接入，而不是在模板中写不存在的调用 |
+| M30 后续 | **已于 2026-11-19 注册**（`read_task_plan`、`update_task_plan`、`read_working_memory`、`edit_working_memory` 挂在 `CompanionTools` 上，保持 `AgentTools`／入站 MCP 隔离与重启手动继续，见 [M30](m30-long-tasks-memory.md)）。原 11-09 方案阶段未扩工具面 |
 
 K3 的幕关系方向、“未归属”泳道住处、旧关系类型模板限制等作者待定语义，继续按 m10／夜间队列处理；K6 不代定、不加导入字段，也不放宽已定 v3 不变量。
 
@@ -356,3 +382,26 @@ K2 的视图名称／泳道顺序等逐字段命令仍待协调；在接口提�
 - **`entry.set_level` 写前快照与观察失效**：`checkpoints::entries` 的惰性 `Lookups` 增加 `entry.set_level`（`level: false`），写前同时为该条目与所有直接子条目（含已回收但仍挂在其下的直接子条目，不含孙条目）建立 `entry_snapshot.create_with_receipt` 完整快照，恢复父与子快照即可完整还原开关与原住处。执行产生 `moved` 后同步失效 `entry:roots`、`entry:*`、`entry:all` 及被挪动子条目的 `entry:<child>`／`level:<child>` 读取观察。
 - **结构上下文与按需读取**：`StructureContext` 输出不再包含旧模板 `kind`／`allow` 或旧层级 `about` 字段，`mod-description` 与 `mod-prose` 一样作为普通正文模块投影。`Catalog` 基础注册投影以 `OnceLock` 缓存，`AgentTools::catalog_for_book` 以 `CatalogStamp`（模板表＋按树序排列的存活 `level: true` 条目头）跨非结构写入直接复用同一份 `Arc<Catalog>`。`Catalog`、`StructureContext`、`resolve_v3` 以及 `dr-view-agent` 的系统提示刷新、主动建议上下文、关联跳转和引导检查全部改走 `Workspace::read_book_v3`／`is_v3_book` 读取内存活文档头或单节点 `entry_raw`，消除每次工具调用对大书的 `load_copy` 历史重放与全量 `entries()` 解码。
 - **验收与副屏冒烟**：新增永久回归覆盖目录退场命令排除、开关驱动的动作绑定、`CatalogStamp` 缓存复用与结构变更重算、`entry.set_level(false)` 父子快照恢复及孙条目排除、结构说明无 `kind`/`allow`/`about` 且 `mod-description` 投影为 `prose` 模块，以及 `checkpoints:<book>` 侧文档回执不阻塞长任务步骤证明。`dr-view-agent` 的 `v3-acceptance` 与 `scenarios/v3-tools.json` 扩至 30 步（0 pending），在副屏真窗口验证完整读写、批注、`entry.set_level(false)` 与父子快照恢复。Heavy 与三年陈化大书 `--release`「帮手读后改标题」前后耗时及全套门禁结果记于交回报告与 `$HOME/Drifting-autopilot-logs/v4-t3-agent/`。
+
+## AL 条目自己的「自动链接」（2026-11-24）
+
+- 新命令 `entry.set_auto_link { book, id, auto_link }`（条目自己的开关）和 `entry.set_below_auto_link { book, id, auto_link }`（按层的开关：住在下面、模板 `linkable` 的条目一起改，以后在这一层新建的默认跟着；输出 `changed` 是改了开关的条目）。两条都按 `id` 解析符号引用，写前快照照 `entry.update` 存（后者另存下面的条目）；后者读写范围是 `entry:*`。`entry.create` 多一个可选的 `auto_link`，不给时取住进去那一层的默认。`entry.get`／`entry.list` 的条目带 `auto_link`。
+- `entry.mentions` 只数显示成链接的：@ 挑的（索引里是 `Mention`）总数；自动的（`Link`）在这个条目自己的开关和作者的总开关都开着时才数。
+- 给帮手的结构说明里，模板的 `linkable` 现在只是「新建时跟不跟层的默认、按层打开时带不带」，层的 `auto_link` 是「在这一层新建的默认」。
+- 规则在 [kernel-v5.md 第 16 节「自动链接」](../kernel-v5.md#自动链接)。
+
+## AB 打开开关时补链接、重名错误、内置模板的说法（2026-11-24）
+
+- 两条开关工具的说明多半句：打开时，已经写下的名字在后台补成链接（目录快照跟着改）。补链接写正文和书目，Agent 这一轮读过的正文、批注被补过以后算变了，照现有的守卫要重读。
+- 打开一个和别的开着的条目重名的条目，错误照旧是 `invariant:V3-AUTOLINK-NAME-UNIQUE`，文字里带上撞的名字（照这个条目自己写的）、对方的 id 和标题，例如 `auto-link name "安娜" of entry <id> is already the name or an alias of entry <对方 id> ("安娜")`。
+- 内置写书模板写给 Agent 的几句改成新规则、不比原来长（要素、分类的说明和分类、分组的描述）：条目自己开着「自动链接」才链，分类的开关管一起开关和新建默认。`cargo test -p dr-view-agent --test local_context` 的余量照旧。
+
+## AP `prose.link` 加的链接记成手动的（2026-11-24）
+
+- **`prose.link`** 链到条目的链接和作者 @ 的同一种值（`manual: true`），条目自己的开关、作者的总开关关着都照样是链接，自动链接的规则不动它；链到素材库文件的照编辑器的写法，不带 `manual`。目录里它的说明多一句：「Links to entries count as the author's own: shown even where automatic linking is off.」（`prose.link`、`prose.unlink` 的说明同时去掉了「the undo of automatic links」那半句，输入里 `target` 的说明也换了，两条工具加起来只多十来个字符）。那几处原来没有链接、是自动的或手动的链接都能加；带 `module`、`block` 或这一版不认识的数据的链接照旧整条拒绝，什么也不写（输入结构里 `target` 的说明照这个改了）。
+- **`prose.unlink`** 摘自动的、手动的链接都行；遇到带更多数据的链接同样整条拒绝。
+- **输出 `ranges`** 只数真变了的那几段：已经是手动链接的地方再加一遍是 0，结果里的 `undo` 是空的。
+- **撤销**：两条命令结果里的 `undo` 现在是 `prose.restore_links { links: [{ doc, target, spans: [{ anchor, expected, value }] }] }`（以前互为撤销：`prose.link` 的撤销是 `prose.unlink`，反过来也一样）。每一段变了的字一条：`anchor` 是那段字的锚点，`expected` 是这次写完留下的值，`value` 是原来的值（`null` 是没有链接），值是正文里那个记号的原样（JSON）。跑的时候先把每一段都查一遍再写：那段字现在是 `expected` 就放回 `value`；已经是 `value` 的跳过（所以同一个逆操作跑两遍，第二遍什么也不做）；是第三种样子（后来别人改了）就整条拒绝（`conflict`），什么也不写；字整个删掉了的跳过；要放回的链接的目标在最近删除里照样放回（读成目标不在了的灰链接，条目恢复后照常显示；以前这种情况撤销失败）；目标已经永久删除时 `not_found`（撤销日志里这一步作废，和以前一样）。它自己的撤销是同一条命令、两个值对调，所以撤销、重做都逐字节回到原样。
+- **`prose.restore_links`** 只给工作区的撤销／重做和重放结果里记下的逆操作用，不进 Agent 的目录，也就不进入站 MCP（排除理由「scoped prose link undo is internal until K6 provides a guarded facade」，和 `comment.restore_body` 一样）。
+- 读写一个链接在一段字上逐段的原值、原样放回：`dr-doc` 新加的 `ProseView::entity_link_values` 和 `ProseTxn::put_entity_link_value`（只加，没改原有接口）。
+- 测试：`dr-workspace/tests/prose_links.rs`（三种原值各自撤销、重做、一次跨三种；摘链接和它的撤销；结果里的逆操作原样重放；带 `module` 的拒绝；后来被别人改过的几种情况；`prose.restore_links` 拒绝放不回原样的输入），`dr-agent-tools/tests/prose_links.rs`（经 Agent 外观调用、把结果里的 `undo` 当 JSON 文字存下再重放、目录里没有这条），`dr-doc` 的 `link_values_read_run_by_run_and_go_back_as_they_were`。

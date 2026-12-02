@@ -6,9 +6,69 @@
 - **`gpui-prose` 的改动**：只加了挂钩，见「对 `gpui-prose` 的改动」。
 - **截图**：在 [f4e/](f4e/)，由 `cargo run -p dr-editor --example page-capture -- docs/rust-rewrite/foundations/f4e` 不开窗口画出来。
 
+## PF 从 Word 和网页粘贴带格式（2026-11-24）
+
+**大白话**：从 Word、Pages、浏览器、Google 文档或别的编辑器复制一段带格式的字，在正文里 ⌘V，新版正文本来就有的格式跟着进来（标题、列表、引文、粗体、链接……），正文没有的（字体、字号、颜色……）只留字。以前只进纯文字。一次粘贴是一步撤销，粘进来的人名照常自动链上。粘进表格格子、标题、输入框，或者光标在代码行里，仍然只进字；从 Drifting 自己复制的照旧走带元数据的那条路，不受影响。
+
+**从哪读**（`dr-platform` 的 `clipboard`，GPUI 的剪贴板只给文字、图片和文件）：
+
+- macOS：系统剪贴板的 `public.html`（浏览器、Word）；没有它就读 `public.rtf`（Pages、TextEdit、Scrivener 这类 Cocoa 文本框只给 RTF），交给 AppKit 自己的转换器写成 HTML，和 0.1 的网页视图一样。不取任何外部资源，不运行任何东西。
+- Windows：剪贴板的 `HTML Format`（CF_HTML），按头上的 `StartHTML`／`EndHTML` 取，对不上就从第一个 `<` 取到尾。写字板这类只给 RTF 的程序，Windows 上只进纯文字（系统没有现成的 RTF 转 HTML）。
+- 读不到、超过 8 MiB、读出来什么也没有：照旧粘纯文字。
+- 应用里由 `app/drifting/src/main.rs` 一行 `dr_editor::set_clipboard_html(cx, dr_platform::clipboard::read_html)` 接上；测试和例子不设，⌘V 就不看格式，也就永远不碰本机真的剪贴板。
+
+**HTML 怎么变成正文**（`gpui-prose` 的 `html::parse`，纯函数，不依赖 Drifting 的东西；自己写的容错分词，没有加新依赖）：
+
+| | 留下 | 丢掉，只留字 | 连字一起丢 |
+| --- | --- | --- | --- |
+| 段落 | 段落（`p`、`div` 等，`<br>` 是段内换行）；`h1`–`h3` → H1–H3；`blockquote` → 引文；`ul`／`ol`／`li` → 圆点、编号列表和层级；任务项（Tiptap 的 `data-type="taskItem"`，或项首的复选框）；`pre` → 代码行（`language-…` 认语言）；`hr` → 分隔线；居中、右对齐（`text-align` 或 `align`）；0.1 自己的 `data-indent` 缩进和提示框 | `h4`–`h6`（成正文段）；两端对齐、左缩进、首行缩进、段距；表格（每行一段、格子之间一个制表符） | 图片（不下载）、脚本、样式表、表单、音视频、`display: none`、Word 的隐藏文字 |
+| 行内 | 粗体（`b`、`strong`、`font-weight` 600 及以上；`font-weight: normal` 取消，Google 文档最外层就是这样）、斜体（`i`、`em`、`font-style: italic`）、下划线（`u`、`text-decoration`）、删除线（`s`、`strike`、`del`、`text-decoration`）、行内代码（`code`）、高亮（`mark`）、链接（只认 `http`、`https`、`mailto`、`tel`） | 字体、字号、颜色、别的底色（包括 Word 的荧光笔）、上下标、其它链接（`javascript:`、相对地址、页内锚点……） | 注音（`rt`、`rp`）、事件属性（`onclick` 等从来不读） |
+
+- 空白照浏览器的规矩合并；`pre` 和 `white-space: pre…` 里照原样，换行另起一段；源码里两个中文字之间的换行不算空格；HTML 用来保留连续空格的不换行空格变回普通空格，单个不换行空格照留。
+- 代码行里不留行内标记；链接里不另加下划线（链接本来就画下划线）。
+- 嵌得太深（512 层以上）的按最深那层的内容读；分词一遍、不递归，坏 HTML 不会崩也不会卡。
+- **Word**：段落加隐藏编号假装的列表（`mso-list: l0 level1 lfo1`，编号在 `mso-list: Ignore` 里，格式在文档的 `@list` 规则里）——圆点列表成圆点项，编号是 `1.`、`2.` 的成编号项，别的编号（`一、`、`a)`、`（一）`）照原样留在正文段落前面（新版编号只画 `1.`）；带编号的标题留标题、编号写在字前。`<o:p>`、条件注释、`<?xml …?>`、`mso-` 样式都跳过；Word 的制表符（`mso-tab-count`）还原成制表符；空段（`<o:p>&nbsp;</o:p>`）是空段。
+- **Cocoa 转出来的 HTML**（RTF 来的）：下划线、删除线、居中写在头里的类规则上（`span.s1 {text-decoration: underline}`），按「类名」和「标签.类名」两种规则读，别的选择器一律不看。
+
+**放进正文的规矩**（`gpui-prose` 的 `text::PastePlan`，照 0.1 的 ProseMirror 对同样内容的结果逐条对拍，prosemirror-transform 1.12）：
+
+- 第一段并进光标前面的字，保持那一段原来的样子；光标在段首时，标题、列表项、代码行、引文、提示框带着自己的样子来（只粘一段时整段变过去），普通段落则随它落进的那一段（落进空的标题就是标题）。
+- 后面各段就是粘进来的样子，最后一段的样子带走光标后面的字。
+- 粘进引文、提示框、列表里，粘进来的留在里面：列表项按落点那一项的层级往下数；普通段落成那个列表的项（0.1 是同一项里的第二段，新版没有这种段，只能成新的一项）。
+- 分隔线不和字同段：挨着字时单独成段，光标不会停在分隔线上。
+- 块 ID 一律新的（回车的规矩），任务项连着的待办不粘；落进的段原来连着待办、粘完不再是任务项时，待办的连接取下。
+- 一次 `edit_batch`：一次提交、一步撤销。跨章选区照已有的富文本粘贴：第一章那一段收下，其余各章的选中部分删掉，一步撤销。
+- 光标在代码行里：照 0.1，只粘纯文字。选区里有嵌入（图片、表格）：交回纯文字那条路，它会绕开嵌入。
+
+**表格**：另一个程序复制的表格，纯文字是制表符分隔的整齐网格时，照旧由已有的表格路径变成一张表；它旁边的 HTML 正好是同一张表（行数、每格文字逐一相同）时，格子里的粗体、链接等也带上（`clipboard::html_table_marks`）。对不上就照旧是纯文字的格子。
+
+**和 0.1 的差别**：
+
+- **0.1 留、新版丢**：
+  - 夹在段落中间的表格：0.1 的素材笔记里是表格，新版是一行一段的文字（只有整段剪贴板正好是一张表时才成表格，见上）。
+  - 0.1 自己复制出来的人物链接（`span[data-target-id]`）和素材嵌入（`figure[data-material-embed]`）：新版只留字，因为那些 id 不一定在新版的书里。0.1 的块 ID 也不沿用。
+  - 相对地址和 `ftp`、`sms` 等别的协议的链接：0.1 留，新版只留字。
+  - 同一列表项里的几段：0.1 是一项里的几段；新版解析时用段内换行连成一项，粘进列表时各成一项。
+  - 写在链接字上的下划线、`font-weight: 500` 的粗体：0.1 留，新版不留（见上）。
+- **新版多做的**：Word 的假列表成真列表（0.1 是带符号文字的普通段落）；Word 的隐藏文字、`display: none`、注音的读音不再混进正文；非 HTML 的 RTF（Pages、TextEdit）在 macOS 上也带格式；0.1 的稿纸档里列表、代码粘进来变普通段落，新版正文所有格式都开放（kernel-v5 第 6 节），列表就是列表。
+- **一样的**：`h4`–`h6` 成正文、图片不进来、两端对齐不留、只有一种高亮、代码块认 `language-` 类名、提示框和缩进认 0.1 自己的写法。
+
+**测试**：
+
+- `gpui-prose` `html::tests`（合成样本：Word 两种条件注释写法、Google 文档、浏览器复制的网页、Cocoa 由 RTF 转的 HTML、0.1 的 Tiptap、GitHub 式任务项、空白、隐藏内容、链接协议、坏嵌套、8 MiB 上限、一万层不闭合、每个切口都读得完）；`html::tokenizer`、`html::entities`、`html::css` 各自的单测。
+- `gpui-prose` `text::fragment::tests`：上面每条放置规矩各一例（对拍 ProseMirror 的结果），每例核对光标、块 ID 不重复、一步撤销还原。
+- `dr-platform` `clipboard`：编码（UTF-8、BOM、UTF-16、Windows-1252）、CF_HTML 头对与不对；macOS 用私有的独立剪贴板（`pasteboardWithUniqueName`，不碰系统剪贴板）验 HTML 优先、RTF 转 HTML、没有格式、超上限。
+- `dr-editor` `clipboard::tests`：正文里经真实的 ⌘V 动作链粘一段带标题、粗体、链接、列表的 HTML，落盘的段落、标记、光标、一步撤销；没设读取器、代码行、表格格子只进字；表格的格子带上 HTML 里的粗体和链接。`tests/v3_book_links.rs`：整书视图跨章选区的带格式粘贴和一步撤销。
+
+**⇧⌘V 粘贴为纯文本（S2，2026-11-24）**：作者 2026-11-24 答「都按照你的推荐来。」，推荐是加回 0.1 的 ⇧⌘V（Windows 是 Ctrl+Shift+V），不加菜单项和界面文字。
+
+- 在正文里（章、素材笔记、条目页上的正文模块、整书视图）和正文里表格的格子里，⇧⌘V 只粘剪贴板上的纯文字：别的程序的格式（上面这一套）、Drifting 自己复制带的标记和链接、制表符网格变表格、图片和文件都不要。字走 `gpui-prose` 自己的纯文字粘贴，和剪贴板上只有字时的 ⌘V 一样：换行分段、一步撤销、人名照常自动链上；跨章选区照旧一章一步。剪贴板上没有字（只有一张图）时什么也不做。0.1 的 ProseMirror 按住 Shift 粘贴也是这样只取 `text/plain`。
+- 动作是 `dr_editor::PasteAsPlainText`，键在外壳的键位表里（`dr-shell` 的 `keymap.rs`，`secondary-shift-v`，只在编辑器的键上下文 `ProseEditor` 里），不在设置的快捷键列表里，也不进编辑菜单。接住它的是正文的 Assist 包装（`assist.rs`）和格子的包装（`clipboard::wrap`），各自先看自己的编辑器有没有键盘（`clipboard::paste_plain_text`）。别的输入框（标题、字段、Agent 栏等）里这个键照旧什么都不做。
+- 测试：`dr-editor` 的 `clipboard::tests` 三条：`shift_paste_takes_only_the_text_into_a_body`（别的程序的 HTML 只进字、不成标题列表、没有标记；Drifting 自己复制的字不带人物链接；只有图片时一个字节不写；每次一步撤销）、`shift_paste_makes_no_table_of_a_grid`（表格软件的复制只进带制表符的两段，不成表格）、`shift_paste_in_a_cell_takes_only_the_text`（格子里 ⌘V 带粗体、⇧⌘V 不带）；`dr-shell` 的 `keymap` 单测 `shift_paste_is_the_editors_plain_text_paste_on_both_systems`（macOS 是 ⌘⇧V、Windows 是 Ctrl+Shift+V，只在编辑器上下文，键位表里没有别的绑定占这个键，不在设置里）和 `tests/v3_editors.rs` 的 `shift_paste_through_the_keymap_takes_only_the_text`（经应用自己的键位表按 ⇧⌘V 进正文只进字，⌘V 照旧带格式）。剪贴板都是 GPUI 测试平台的，HTML 由测试替身给，不碰系统剪贴板。
+
 ## 内核 v5 · T5 正文里的图片与 PDF、斜杠挑文件与文件链接（2026-11-15）
 
-按 [kernel-v5.md 第 6 节](../kernel-v5.md#6-正文只有一种格式档) 与 [v5-tracks.md 的 T5](../handoff/v5-tracks.md#t5-文件t5-files)，在 `dr-editor` 与 `dr-view-page/src/links.rs` 接通所有正文的内置素材库文件嵌入、挑文件小窗、拖入/粘贴导入与指向文件的正文链接：
+按 [kernel-v5.md 第 6 节](../kernel-v5.md#6-正文只有一种格式档) 与 `v5-tracks.md` 的 T5（任务书 2026-11-18 删了，最后一版 `git show 64563601b:docs/rust-rewrite/handoff/v5-tracks.md`），在 `dr-editor` 与 `dr-view-page/src/links.rs` 接通所有正文的内置素材库文件嵌入、挑文件小窗、拖入/粘贴导入与指向文件的正文链接：
 
 - **所有正文统一开放「图片或 PDF…」**：不论层级 `format_shortcuts` 设为何档，斜杠菜单均包含「图片或 PDF…」。选中后打开 `340px` 挑文件小窗（仅在打开小窗时调一次 `asset.list` 与 `asset_folder.list`，搜索框与素材夹筛选片在内存过滤，不在每次重绘时重查），展示三列缩略图与底部「从电脑选…」。同一文件可在同一篇或不同正文中嵌入多处。
 - **正文里的图片与 PDF 卡片**：
@@ -195,7 +255,7 @@ editor.update(cx, |editor, cx| {
      - 格子的打字、浮条的改动都是对同一篇笔记的提交，记在正文编辑器的撤销历史里（`ProseEditor::record_host_items`）：同一格里连续打字合成一步，换了格子或改了结构另起一步。
      - 在格子里按 ⌘Z / ⇧⌘Z，转给正文编辑器去撤。
      - 删掉表格时它的内容不删，撤销能整张拿回来。
-   - **复制粘贴**：GPUI 的剪贴板只有文字（外加一份元数据），没有 HTML，所以表格按制表符分隔的文字进剪贴板，电子表格认这种格式。
+   - **复制粘贴**：GPUI 的剪贴板只有文字（外加一份元数据），没有 HTML，所以表格按制表符分隔的文字进剪贴板，电子表格认这种格式。（2026-11-24 起，别的程序复制的表格，格子里的格式从平台另读的 HTML 里补上，见本页「PF」一节。）
      - **复制**：
        - 正文里整张表格被选中时，按制表符分隔复制，元数据里另带格子，粘回笔记还是表格。
        - 选区里夹着表格和图片时，表格按行变成文字，图片变成标题。
@@ -630,3 +690,16 @@ editor.update(cx, |editor, cx| {
 | F4e 交互 | 章末 ⁂ 的帮手审阅（等帮手搬过来）；空闲时重跑 `prose-bench` 的证据 |
 | F6 | 上面「待协调」1 |
 | F5 | 无框多行输入 |
+
+
+## 内核 v5 · RL2 的 @ 与回车（2026-11-18）
+
+`entity_links::EntrySearch` 和正文 `NameIndex` 共用名字匹配、拼音，以及直接匹配排在首字母匹配前面的排序。建关系、关系描述、右栏加条目和批注仍各自决定可选条目，搜索可以用标题和别名。建关系的 @ 用回车选第一项，名字框用回车建立，组字期间回车按现有输入法规则处理。条目页以多个正文的可见链接为一组画关系弧线，同名以当前指到的那一处为准，再取最近的同名候选。回归和宿主接口见 [M17](../modules/m17-relations.md#内核-v5--rl22026-11-18)。
+
+## AB 打开开关时补进来的链接（2026-11-24）
+
+打开一个条目的「自动链接」（或总开关）以后，F3 在后台把关着那阵子写下的名字补成链接（[kernel-v5.md 第 16 节](../kernel-v5.md#自动链接)「打开时把全书补一遍」，[F3 文末「AB」](f3-workspace.md#ab-打开开关时把全书补一遍2026-11-24)）。编辑器这边：
+
+- 补进来的链接是来源为 `repair` 的提交，编辑器像接住别人的写入一样接住它（`refresh_chapter`，链接画层跟着重找）：只改标记、不动字，光标、选区和组字都不挪；作者的撤销不多一步（`repair` 在撤销排除的来源里）。这和上面「自动链接只链作者打的字」不冲突：补链接不以作者的名义写。
+- 组字（输入法拼音还没上屏）期间不往这一篇里写：`Assist` 观察编辑器，组字的那一章告诉它的会话（`ProseSession::set_composing`），组字结束、换章、换编辑器时撤回。F3 写那一篇前先看这个，正在组字就等组字结束再写。
+- 回归：`tests/decor.rs` 的 `a_switch_turned_on_links_the_open_chapter_without_moving_the_selection_or_the_undo`（链接当场出来、选区不动、撤销栈不多一步、⌘Z 只撤作者打的字；组字时不写，组字结束后写）。

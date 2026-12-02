@@ -553,6 +553,7 @@ fn init_text_materials_root(txn: &mut BookTxnV3<'_>, id: &EntryId) -> Result<()>
             id: tab,
             pos: Some(last.map_or_else(PosKey::first, |p| p.after())),
             mount: TabMount::Entry { entry: id.clone() },
+            gone_title: None,
         })?;
     }
     Ok(())
@@ -911,8 +912,8 @@ pub fn with_level_only_lane(b: &mut SeededBookV3) -> Result<LevelOnlyLane> {
             .put_lane(&o.lane, Some(&old_pos))?
             .put_lane(&o.trashed_lane, Some(&trashed_pos))?
             .put_placement(&o.resident, end, None)?
-            .put_placement(&o.hung, end + 1.0, None)?
-            .put_placement(&o.trashed_child, end + 2.0, None)?;
+            .put_placement(&o.hung, end + PLACEMENT_STEP, None)?
+            .put_placement(&o.trashed_child, end + 2.0 * PLACEMENT_STEP, None)?;
         t.timeline_view(&o.other_view)?
             .name("另一种排法")?
             .pos(Some(&after(first_view.pos.clone())))?
@@ -988,11 +989,11 @@ pub(crate) fn write_direct_v3(p: &Plan) -> Result<SeededBookV3> {
                 Some(&tid(TPL_CHARACTER)),
                 false,
             )?;
-            w.created_at(Some(Timestamp(T0 + i as i64)))?.set_field(
-                &fmod,
-                "summary",
-                Some(&FieldValue::Text(e.summary.clone())),
-            )?;
+            // The category's new entries start linked (`kernel-v5.md` §16):
+            // a seeded element is one made there.
+            w.created_at(Some(Timestamp(T0 + i as i64)))?
+                .auto_link(true)?
+                .set_field(&fmod, "summary", Some(&FieldValue::Text(e.summary.clone())))?;
             if !e.aliases.is_empty() {
                 w.set_field(&fmod, "aliases", Some(&FieldValue::List(e.aliases.clone())))?;
             }
@@ -1419,6 +1420,7 @@ pub fn book_to_v3(src: &SeededBook) -> Result<SeededBookV3> {
                 .or_else(|| categories.first().map(|c| eid(c.id.as_str())))
                 .unwrap_or_else(|| roots.elements.clone());
             let entry_id = eid(e.id.as_str());
+            let in_category = parent_id != roots.elements;
             let w = t.entries().create(
                 &entry_id,
                 Some(&parent_id),
@@ -1426,11 +1428,11 @@ pub fn book_to_v3(src: &SeededBook) -> Result<SeededBookV3> {
                 Some(&tid(TPL_CHARACTER)),
                 false,
             )?;
-            w.created_at(e.created_at)?.set_field(
-                &fmod,
-                "summary",
-                Some(&FieldValue::Text(e.summary.clone())),
-            )?;
+            // A category's new entries start linked (`kernel-v5.md` §16): an
+            // element there is one made there.
+            w.created_at(e.created_at)?
+                .auto_link(in_category)?
+                .set_field(&fmod, "summary", Some(&FieldValue::Text(e.summary.clone())))?;
             if !e.aliases.is_empty() {
                 w.set_field(
                     &fmod,
@@ -2000,6 +2002,7 @@ fn clone_prose_to_v3(
                     kind: map_entity_kind_v3(&l.kind),
                     block: l.block.clone(),
                     end_block: l.end_block.clone(),
+                    manual: false,
                 },
             )?;
         }
