@@ -116,6 +116,10 @@ alpha.11 及以后的 0.1 就会被交给新版。所以 **0.1 的 Release 永�
 - Linux：在 Ubuntu 24.04 或兼容发行版上运行 AppImage，确认首次启动、写入、退出重开和
   Secret Service 密钥存储；再用 DEB 包安装一次。Linux 不能导入 HEIC、HEIF 或 AVIF。
 
+GitHub 的 0.1 Linux 预览与正式打包先下载 Tauri 的 `AppRun-x86_64`，核对 SHA-256 后才写入工具缓存。
+遇到错误响应会有限重试，预览构建继续执行 AppImage 的启动检查。
+[启动器发布资产](https://github.com/tauri-apps/binary-releases/releases/tag/apprun-old)
+
 ## 检查脚本
 
 `scripts/check-release.mjs`（`pnpm release:check`）核对：三处版本号一致且是 SemVer、
@@ -123,8 +127,8 @@ tag 等于 `v<版本号>`、发布说明存在、README 截图（`docs/screensho
 构建脚本和过程宏不剥离、所有 GitHub Action 都钉在完整 commit SHA 上。
 `pnpm ci:contract:check` 核对 CI 与发布工作流的结构。
 GitHub CI 的 `client / checks` 使用 `pnpm security:dependencies` 拦截高危和严重的依赖问题。
-React Router 的修复下限由 `package.json` 声明，`cross-spawn` 7.x 受影响的传递依赖由
-`pnpm-workspace.yaml` 的覆盖规则统一修复。更新锁文件后，用 `pnpm core:fixtures:generate`
+React Router 的修复下限由 `package.json` 声明，`cross-spawn` 7.x 和 `ws` 7.x、8.x
+受影响的传递依赖由 `pnpm-workspace.yaml` 的覆盖规则修复。更新锁文件后，用 `pnpm core:fixtures:generate`
 重新生成散文日志协议夹具及其源码指纹。
 
 最后一项对应 `src-tauri/Cargo.toml` 里的 `[profile.release.build-override] strip = "none"`。

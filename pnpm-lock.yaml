@@ -10,12 +10,16 @@ overrides:
   tmp@<=0.2.3: '>=0.2.4'
   prosemirror-model: 1.25.13
   cross-spawn@>=7.0.0 <7.1.0: 7.1.0
+  ws@>=7.0.0 <7.5.14: 7.5.14
+  ws@>=8.0.0 <8.23.0: 8.23.0
   '@xmldom/xmldom@<0.8.15': 0.8.15
   js-yaml@>=4.0.0 <4.3.2: 4.3.2
   brace-expansion@<1.1.20: 1.1.20
   brace-expansion@>=5.0.0 <5.0.12: 5.0.12
   '@tiptap/extension-bubble-menu': 3.30.5
   '@tiptap/extension-floating-menu': 3.30.5
+
+packageExtensionsChecksum: sha256-d+Bop9Z2S2nqDWh2saEkWdsBkyO3KekHnDkaOJqQY7Q=
 
 patchedDependencies:
   '@tiptap/y-tiptap@3.0.8':
@@ -163,7 +167,7 @@ importers:
         version: 5.1.16
       openai:
         specifier: ^6.39.0
-        version: 6.49.0(ws@8.21.3)(zod@4.6.7)
+        version: 6.49.0(zod@4.6.7)
       pdfjs-dist:
         specifier: ^6.2.108
         version: 6.2.108
@@ -3014,7 +3018,6 @@ packages:
       '@aws-sdk/credential-provider-node': '>=3.972.0 <4'
       '@smithy/hash-node': '>=4.3.0 <5'
       '@smithy/signature-v4': '>=5.4.0 <6'
-      ws: ^8.18.0
       zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@aws-sdk/credential-provider-node':
@@ -3022,8 +3025,6 @@ packages:
       '@smithy/hash-node':
         optional: true
       '@smithy/signature-v4':
-        optional: true
-      ws:
         optional: true
       zod:
         optional: true
@@ -3719,8 +3720,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@7.5.13:
-    resolution: {integrity: sha512-rsKI6xDBFVf4r/x8XyChGK04QR/XHroxs/jUcoWvtEZM8TPU/X/uIY9B1CsSzYws9ZJb/6bbBu7dPhFW00CAoA==}
+  ws@7.5.14:
+    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -3731,8 +3732,8 @@ packages:
       utf-8-validate:
         optional: true
 
-  ws@8.21.3:
-    resolution: {integrity: sha512-201TZ/kPWxoPr/OKWjquZR1SWKXcvxdH+e1xrx89b3YbmzLMFCLfnaG1HFIgWzJOEWZ7MvpK++odZufgYR50Rw==}
+  ws@8.23.0:
+    resolution: {integrity: sha512-wCkmX8QMOrKjgO8HW2WyDbTSGeqkocxgDzS9iR79rEAexty6/2qzilx3Ag8Tqf9ykop3irLKle0MtVn5qjVnoQ==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -5236,7 +5237,7 @@ snapshots:
   chrome-remote-interface@0.34.0:
     dependencies:
       commander: 2.11.0
-      ws: 7.5.13
+      ws: 7.5.14
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -6348,10 +6349,13 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
-  openai@6.49.0(ws@8.21.3)(zod@4.6.7):
+  openai@6.49.0(zod@4.6.7):
     optionalDependencies:
-      ws: 8.21.3
+      ws: 8.23.0
       zod: 4.6.7
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
 
   option@0.2.4: {}
 
@@ -7126,9 +7130,9 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@7.5.13: {}
+  ws@7.5.14: {}
 
-  ws@8.21.3:
+  ws@8.23.0:
     optional: true
 
   xml-js@1.6.11:
