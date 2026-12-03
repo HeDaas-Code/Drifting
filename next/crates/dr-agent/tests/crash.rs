@@ -16,6 +16,7 @@ use dr_workspace::{Actor, Workspace, WorkspaceOptions, library_options};
 use serde_json::json;
 
 const SESSION: &str = "m27-crash";
+const WARMUP_LAST_STEP: i64 = 1;
 
 fn options() -> LibraryOptions {
     let mut options = library_options("m27-crash-test");
@@ -97,11 +98,25 @@ fn agent_writer() {
     let mut options = options();
     let enabled = Arc::new(AtomicBool::new(false));
     let checkpoint_enabled = enabled.clone();
+    let first_kill = Arc::new(AtomicBool::new(false));
+    let checkpoint_first_kill = first_kill.clone();
     options.append_checkpoint = Some(Arc::new(move || {
-        if checkpoint_enabled.load(Ordering::Relaxed) {
+        if !checkpoint_enabled.load(Ordering::Relaxed) {
+            return;
+        }
+        let first = checkpoint_first_kill.swap(false, Ordering::Relaxed);
+        {
             let mut stdout = std::io::stdout().lock();
+            if first {
+                writeln!(stdout, "dr-crash durable {WARMUP_LAST_STEP}").unwrap();
+            }
             writeln!(stdout, "dr-crash phase append_transaction").unwrap();
             stdout.flush().unwrap();
+        }
+        if first {
+            // On the first launch the checkpoint is the ready signal. Hold
+            // the transaction here until the parent can kill us.
+            std::thread::sleep(Duration::from_secs(30));
         }
     }));
     options.append_pause = Some(Duration::from_millis(25));
@@ -112,9 +127,20 @@ fn agent_writer() {
         .len() as i64;
     let ws = Workspace::open(lib, WorkspaceOptions::default()).unwrap();
     ws.set_auto_links(false);
-    // Open/repair documents before reporting ready; only the tested writes
-    // subsequently enter the checkpoint and get counted by the harness.
+    // Open/repair documents before reporting ready.
     warm_workspace(&ws, &book_id, &doc);
+    if step == 0 {
+        // Establish a durable baseline before starting the kill clock. A
+        // loaded runner must not spend all six kills on the first update.
+        for warmup in 0..=WARMUP_LAST_STEP {
+            replace_step(&ws, &doc, &block, &base, warmup);
+        }
+        first_kill.store(true, Ordering::Relaxed);
+        enabled.store(true, Ordering::Relaxed);
+        replace_step(&ws, &doc, &block, &base, WARMUP_LAST_STEP + 1);
+        unreachable!("first writer must be killed inside append_transaction");
+    }
+    // The remaining kills still sample the writer at randomized delays.
     let mut reporter = Reporter::new();
     enabled.store(true, Ordering::Relaxed);
     loop {
@@ -242,7 +268,19 @@ fn killing_mid_agent_transaction_recovers_book_and_settlement_together() {
     let report = Harness::for_test("agent_writer")
         .kills(6)
         .delay_ms(80, 180)
-        .run(dir.path(), |_, root| verify(root))
+        .run(dir.path(), |kill, root| {
+            let got = verify(root)?;
+            if kill.index == 0
+                && (kill.phase != "append_transaction"
+                    || kill.durable != Some(WARMUP_LAST_STEP as u64)
+                    || got.step != WARMUP_LAST_STEP)
+            {
+                return Err(format!(
+                    "first mid-transaction kill must recover the warmup baseline: {kill:?}, {got:?}"
+                ));
+            }
+            Ok(got)
+        })
         .unwrap();
     assert_eq!(report.kills, 6);
     assert!(

@@ -7,6 +7,7 @@
 mod common;
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use common::*;
 use dr_model::prose::InlineStyle;
@@ -107,6 +108,13 @@ fn book() -> Book {
         "module.put_kv",
         json!({"book": b, "entry": anna, "module": "mod-kv",
                "row": {"id": "row-home", "key": "住处", "value": "灯塔下的石屋"}}),
+    );
+    // The fixture tests unlinked author prose. Let the name and alias
+    // backfill finish before any of that prose exists, so a slow runner
+    // cannot link the author's chapter in the background.
+    assert!(
+        e.ws().wait_for_link_backfill(Duration::from_secs(10)),
+        "character name and alias backfill did not finish"
     );
     let one = entry(
         &e,
