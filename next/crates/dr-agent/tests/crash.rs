@@ -108,7 +108,9 @@ fn agent_writer() {
         {
             let mut stdout = std::io::stdout().lock();
             if first {
-                writeln!(stdout, "dr-crash durable {WARMUP_LAST_STEP}").unwrap();
+                // Libtest leaves its test name on the first stdout line.
+                // Start the durable marker on its own line for the harness.
+                writeln!(stdout, "\ndr-crash durable {WARMUP_LAST_STEP}").unwrap();
             }
             writeln!(stdout, "dr-crash phase append_transaction").unwrap();
             stdout.flush().unwrap();
